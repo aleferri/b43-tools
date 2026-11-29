@@ -17,8 +17,8 @@ sequence of values written to it differs from the baseline's.
 ## What it needs
 
 - QEMU built with b43-tools' `qemu/` (branch `vchip`): `bcm-board`;
-- b43-tools, branch `vchip`, for `interpreter/` (`board.py`, `boardd.py`,
-  `replay.py`);
+- this repository's `interpreter/` (`board.py`, `boardd.py`, `replay.py`),
+  which `pmap.py` finds next to its own directory;
 - b43-next-traces;
 - Python 3, and for the guest's first build curl, dpkg-deb (or ar and tar),
   zstd, cpio, make and gcc: the host's `gcc`, not the `gcc-13` Ubuntu's
@@ -27,8 +27,8 @@ sequence of values written to it differs from the baseline's.
 ## Running it
 
 ```sh
-./pmap.py QEMU B43_TOOLS TRACES BOARD -j JOBS
-./pmap.py qemu-system-x86_64 ../b43-tools ../b43-next-traces bcm43142-rev1/hp-2230 -j 16
+./pmap.py QEMU TRACES BOARD -j JOBS
+./pmap.py qemu-system-x86_64 ../../b43-next-traces bcm43142-rev1/hp-2230 -j 16
 ```
 
 BOARD is a board's directory in TRACES, whose trace is its `mmio-attach`

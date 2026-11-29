@@ -20,19 +20,19 @@ An output is a register the driver writes: PHY addr, RAD addr, SHM addr
 (the object window's index), MMIO off/bits. It changed when the sequence
 of values written to it differs from the baseline's.
 
-    pmap.py QEMU B43_TOOLS TRACES BOARD [-j JOBS] [--per-read N] [--only REGEX]
+    pmap.py QEMU TRACES BOARD [-j JOBS] [--per-read N] [--only REGEX]
 
-QEMU is the qemu-system-x86_64 with bcm-board, B43_TOOLS b43-tools on its
-branch vchip, TRACES b43-next-traces, BOARD a board's directory in it
-(bcm43142-rev1/hp-2230) or a trace. Of a board, the trace is its mmio-attach
+QEMU is the qemu-system-x86_64 with bcm-board, TRACES b43-next-traces, BOARD
+a board's directory in it (bcm43142-rev1/hp-2230) or a trace. The board is
+this repository's interpreter/. Of a board, the trace is its mmio-attach
 capture, the PCI IDs its wl-revinfo.txt's; of a trace, BAR0's size its first
 mapping's. The guest, unless --kernel and --initrd say otherwise, is
 build-guest.sh's, built once into ~/.cache/b43-pmap/guest.
 
-The results go to OUT (default map-BOARD): map.tsv, one row per run (input, read, baseline
-value, value, status, outputs changed) and map.jsonl with every change;
-outputs.tsv, for each output the inputs that change it. A second run with
-the same OUT goes on from where the first stopped.
+The results go to OUT (default map-BOARD): map.tsv, one row per run (input,
+read, baseline value, value, status, outputs changed) and map.jsonl with
+every change; outputs.tsv, for each output the inputs that change it. A
+second run with the same OUT goes on from where the first stopped.
 """
 
 import argparse
@@ -168,9 +168,6 @@ class Runner:
         self.args = args
         self.qemu = shlex.split(args.qemu)
         self.boardx = [sys.executable, os.path.join(HERE, "boardx.py")]
-        self.env = dict(os.environ)
-        interp = os.path.join(os.path.abspath(args.b43_tools), "interpreter")
-        self.env["PYTHONPATH"] = interp + os.pathsep + self.env.get("PYTHONPATH", "")
         self.work = args.work or tempfile.mkdtemp(prefix="pmap-")
         os.makedirs(self.work, exist_ok=True)
 
@@ -185,7 +182,7 @@ class Runner:
                              "--log", log, "--report", os.path.join(d, "report.txt")]
         for s in sets:
             cmd += ["--set", s]
-        bd = subprocess.Popen(cmd, env=self.env, stdout=subprocess.DEVNULL,
+        bd = subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
                               stderr=open(os.path.join(d, "boardx.err"), "w"))
         for _ in range(200):
             if os.path.exists(sock) or bd.poll() is not None:
@@ -317,7 +314,6 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("qemu", metavar="QEMU",
                     help="QEMU with bcm-board, a command line (split as a shell does)")
-    ap.add_argument("b43_tools", metavar="B43_TOOLS", help="b43-tools, branch vchip")
     ap.add_argument("traces", metavar="TRACES", help="b43-next-traces")
     ap.add_argument("board", metavar="BOARD",
                     help="a board's directory in TRACES, or a trace")
@@ -339,8 +335,6 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="list the inputs and stop")
     args = ap.parse_args()
 
-    if not os.path.exists(os.path.join(args.b43_tools, "interpreter", "boardd.py")):
-        sys.exit(f"pmap: no interpreter/boardd.py in {args.b43_tools}: branch vchip?")
     args.trace = board_trace(args.traces, args.board)
     args.device = args.device or board_device(args.trace)
     args.bar_size = bar_size(args.trace)

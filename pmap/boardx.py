@@ -6,12 +6,15 @@
 
 INPUT is a register as replay.py keys its reads: phy:IDX, radio:IDX, obj:IDX
 (the data port's index) or mmio8|16|32:OFF (any other BAR0 offset). @N
-overrides only its N-th read, from 1; without it every read. b43-tools'
-interpreter/ must be on PYTHONPATH.
+overrides only its N-th read, from 1; without it every read.
 """
 import argparse
 import os
 import socket
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__))), "interpreter"))
 
 import board
 import boardd
