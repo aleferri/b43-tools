@@ -27,6 +27,10 @@ map of its own, --polls, which changes those reads only.
 --from N and --to M change only the baseline's reads from its N-th or up to
 its M-th, numbered as OUT/reads.tsv lists them.
 
+--reads FILE changes only the reads a file names, one per line: a number as
+in reads.tsv or a range of them, an input with its reads (radio:0x214@1-3,72)
+or without.
+
 An output is a register the driver writes: PHY addr, RAD addr, SHM addr
 (the object window's index), MMIO off/bits. It changed when the sequence
 of values written to it differs from the baseline's.
@@ -59,6 +63,8 @@ import sys
 import tempfile
 import threading
 import time
+
+from boardx import parse_reads
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -309,6 +315,39 @@ def enumerate_inputs(reads, polls, per_read, only, in_polls, window):
             yield key, spec, vals[ns[0] - 1], {vals[n - 1] for n in ns}
 
 
+def reads_file(path, order, reads):
+    """The reads a file names, (input key, number) of each: per line a
+    baseline read's number as in reads.tsv or a range of them, 2538-2627,
+    or an input with its reads, radio:0x214@1-3,72, or without, all of
+    them. # starts a comment."""
+    out = set()
+    with open(path) as f:
+        for i, line in enumerate(f, 1):
+            line = line.split("#")[0].strip()
+            if not line:
+                continue
+            try:
+                if line[0].isdigit():
+                    a, _, b = line.partition("-")
+                    a, b = int(a), int(b or a)
+                    if not 1 <= a <= b <= len(order):
+                        raise ValueError(f"the baseline reads 1-{len(order)}")
+                    out.update(order[a - 1:b])
+                    continue
+                key, _, at = line.partition("@")
+                kind, idx = key.split(":")
+                key = f"{kind}:{int(idx, 0):#x}"
+                if key not in reads:
+                    raise ValueError("the baseline does not read it")
+                ns = parse_reads(at) if at else range(1, len(reads[key]) + 1)
+                if not 1 <= min(ns) <= max(ns) <= len(reads[key]):
+                    raise ValueError(f"the baseline reads it {len(reads[key])} times")
+                out.update((key, n) for n in ns)
+            except ValueError as e:
+                sys.exit(f"pmap: {path}:{i}: {line}: {e}")
+    return out
+
+
 def write_outputs(out_dir):
     """outputs.tsv from map.jsonl: each output and the inputs that change
     it."""
@@ -450,6 +489,9 @@ def main():
                     "(reads.tsv numbers them)")
     ap.add_argument("--to", dest="last", type=int, metavar="M",
                     help="change only the baseline's reads up to its M-th")
+    ap.add_argument("--reads", metavar="FILE",
+                    help="change only the reads FILE names, one per line: a number "
+                    "as in reads.tsv, N-M, INPUT, INPUT@READS")
     ap.add_argument("--spread", action="store_true",
                     help="values spread over the register's range, not around "
                     "its baseline value")
@@ -523,6 +565,14 @@ def main():
         sys.exit(f"pmap: --from {first} --to {last}: the baseline reads "
                  f"1-{len(order)}, see {args.out}/reads.tsv")
     window = set(order[first - 1:last])
+    if args.reads:
+        listed = reads_file(args.reads, order, reads)
+        window &= listed
+        other = sum((n in polls.get(k, ())) != args.polls for k, n in listed)
+        if other:
+            print(f"pmap: {other} of {args.reads}'s reads "
+                  f"{'outside polls' if args.polls else 'in polls'} left as captured"
+                  f"{'' if args.polls else ' (--polls changes them)'}", flush=True)
     if (first, last) != (1, len(order)):
         print(f"pmap: reads {first}-{last} of {len(order)}", flush=True)
 
