@@ -21,7 +21,8 @@ sequence of values written to it differs from the baseline's.
   `replay.py`);
 - b43-next-traces;
 - Python 3, and for the guest's first build curl, dpkg-deb (or ar and tar),
-  zstd, cpio, make and gcc.
+  zstd, cpio, make and gcc: the host's `gcc`, not the `gcc-13` Ubuntu's
+  headers name, or `CC=gcc-14` in the environment.
 
 ## Running it
 

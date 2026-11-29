@@ -3,7 +3,7 @@
 # initramfs with busybox, cfg80211 and the Broadcom STA driver (wl.ko, from
 # broadcom-sta-dkms) that loads wl and brings its interface up. Everything
 # comes from archive.ubuntu.com; wl.ko is built against the kernel's
-# headers with the host's gcc.
+# headers with the host's gcc (CC, HOSTCC).
 #
 #   build-guest.sh OUTDIR    -> OUTDIR/vmlinuz, OUTDIR/initrd.gz
 #
@@ -39,7 +39,9 @@ done
 K=$W/root/usr/src/linux-headers-${KVER}-generic
 
 cp -r root/usr/src/broadcom-sta-6.30.223.271 wl
-make -C "$K" M="$W/wl" -j"$(nproc)" >wl/build.log 2>&1 ||
+# Ubuntu's headers name the kernel's compiler, gcc-13: the host's instead
+make -C "$K" M="$W/wl" CC="${CC:-gcc}" HOSTCC="${HOSTCC:-${CC:-gcc}}" \
+	-j"$(nproc)" >wl/build.log 2>&1 ||
 	{ tail -30 wl/build.log; exit 1; }
 
 I=$W/initrd
