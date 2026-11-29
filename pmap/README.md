@@ -56,6 +56,10 @@ end is a map of its own, `--polls`, which changes those reads only, into
 `map-BOARD-polls`. A poll that ends at its first read is a read as any
 other.
 
+`--from N` and `--to M` keep the baseline's reads from its N-th or up to its
+M-th, numbered over all registers as in `reads.tsv`: the fourth read of the
+RC calibration's code alone, say, is `--from 2627 --to 2627` on the HP 2230.
+
 A run is one boot, about 15 s under TCG and 480 MB; on the HP 2230's capture
 the baseline reads 663 registers, so 2580 runs out of their polls, 45
 minutes on 16 jobs, and 204 in them. With `--per-read 8` there are 7424. A
@@ -77,6 +81,8 @@ outputs fall out as noise.
 - `map.jsonl`: the same with every change;
 - `outputs.tsv`: each output, the inputs that change it and with which
   values, the most changed first;
+- `reads.tsv`: the baseline's reads in order: number, input, its read,
+  value, whether in a poll;
 - `baseline.json`: the noise, the outputs and the inputs with their counts,
   the polls' reads.
 

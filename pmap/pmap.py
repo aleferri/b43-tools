@@ -20,6 +20,9 @@ A read in a poll, a register read twice or more in a row with nothing else
 in between, is served as captured: what a poll that never ends does is a
 map of its own, --polls, which changes those reads only.
 
+--from N and --to M change only the baseline's reads from its N-th or up to
+its M-th, numbered as OUT/reads.tsv lists them.
+
 An output is a register the driver writes: PHY addr, RAD addr, SHM addr
 (the object window's index), MMIO off/bits. It changed when the sequence
 of values written to it differs from the baseline's.
@@ -67,9 +70,10 @@ DONE = "== done"
 def parse_log(path):
     """The reads (input key -> values in order), the outputs (output key ->
     values written in order) and the polls (input key -> the numbers of its
-    reads in one) of a boardx.py log. A poll is a register read twice or
-    more in a row, with nothing else in between."""
-    reads, outputs, polls = {}, {}, {}
+    reads in one) of a boardx.py log, and the order of the reads ((input
+    key, number) of each). A poll is a register read twice or more in a
+    row, with nothing else in between."""
+    reads, outputs, polls, order = {}, {}, {}, []
     index = {}
     last, run = None, []
     pidx = ridx = oidx = 0
@@ -85,6 +89,7 @@ def parse_log(path):
                        else f"mmio{bits}:{off:#x}")
                 reads.setdefault(key, []).append(val)
                 n = len(reads[key])
+                order.append((key, n))
                 if key != last:
                     run = []
                 run.append(n)
@@ -116,7 +121,7 @@ def parse_log(path):
                 out = f"MMIO {off:#06x}/{bits}"
             outputs.setdefault(out, []).append(val)
             last = None
-    return reads, outputs, polls
+    return reads, outputs, polls, order
 
 
 def read_spec(numbers):
@@ -243,10 +248,11 @@ class Runner:
         return status, log, d
 
 
-def enumerate_inputs(reads, polls, per_read, only, in_polls):
+def enumerate_inputs(reads, polls, per_read, only, in_polls, window):
     """(input, reads, baseline value, baseline values) of the map: the
     register's reads outside its polls, or with in_polls those in them;
-    reads is None for all of them, else as boardx.py's @."""
+    reads is None for all of them, else as boardx.py's @. Only the reads
+    in window, (input key, number) of each, count."""
     rx = re.compile(only) if only else None
     for key in sorted(reads):
         if rx and not rx.search(key):
@@ -254,6 +260,7 @@ def enumerate_inputs(reads, polls, per_read, only, in_polls):
         vals = reads[key]
         polled = polls.get(key, set())
         ns = [n for n in range(1, len(vals) + 1) if (n in polled) == in_polls]
+        ns = [n for n in ns if (key, n) in window]
         if not ns:
             continue
         if per_read:
@@ -400,6 +407,11 @@ def main():
     ap.add_argument("--per-read", type=int, default=0,
                     help="each of a register's first N reads its own input")
     ap.add_argument("--only", help="the inputs matching this regex only")
+    ap.add_argument("--from", dest="first", type=int, metavar="N",
+                    help="change only the baseline's reads from its N-th on "
+                    "(reads.tsv numbers them)")
+    ap.add_argument("--to", dest="last", type=int, metavar="M",
+                    help="change only the baseline's reads up to its M-th")
     ap.add_argument("--polls", action="store_true",
                     help="change the reads in polls only, all others as captured "
                     "(default: the other way round); out default map-BOARD-polls")
@@ -441,6 +453,7 @@ def main():
             sys.exit(f"pmap: baseline {i} {status}, see {d}/console.log")
     parsed = [parse_log(log) for _, log, _ in bases]
     reads, base_out, polls = parsed[0][:3]
+    order = parsed[0][3]
     noise = set()
     for _, out, *_ in parsed[1:]:
         noise |= {o for o in set(base_out) | set(out)
@@ -458,9 +471,23 @@ def main():
           f"{'the only ones changed' if args.polls else 'left as captured'}",
           flush=True)
 
+    with open(os.path.join(args.out, "reads.tsv"), "w") as f:
+        f.write("read\tinput\tits read\tvalue\tpoll\n")
+        for i, (key, n) in enumerate(order, 1):
+            f.write(f"{i}\t{key}\t{n}\t{reads[key][n - 1]:x}\t"
+                    f"{'poll' if n in polls.get(key, ()) else ''}\n")
+    first = 1 if args.first is None else args.first
+    last = len(order) if args.last is None else args.last
+    if not 1 <= first <= last <= len(order):
+        sys.exit(f"pmap: --from {first} --to {last}: the baseline reads "
+                 f"1-{len(order)}, see {args.out}/reads.tsv")
+    window = set(order[first - 1:last])
+    if (first, last) != (1, len(order)):
+        print(f"pmap: reads {first}-{last} of {len(order)}", flush=True)
+
     runs = []
     for key, n, orig, avoid in enumerate_inputs(reads, polls, args.per_read,
-                                                args.only, args.polls):
+                                                args.only, args.polls, window):
         for v in values(input_bits(key), avoid):
             runs.append((key, n, orig, v))
     print(f"pmap: {len(runs)} runs", flush=True)
