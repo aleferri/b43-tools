@@ -26,7 +26,9 @@ Host MMIO, as b43 uses it:
   0x3FC/0x3FE        PHY address/data: the device the ucode reaches.
   0x3F6/0x3FA/0x3F8  radio address/data/data high; 0x3D8/0x3DA from corerev 24.
   0x3E0              PHY_VER, the board's word.
-  0x130/0x134        template RAM address/data, 4 bytes a write.
+  0x130/0x134        template RAM address/data, 4 bytes a write. The ucode
+                     reaches it through the profile's template bus, or
+                     before corerev 40 through the TX engine (txe.py).
   0x120              MACCONTROL: PSM_RUN runs the PSM, PSM_JMP_0 restarts it
                      at 0; its high half is SPR 0x041.
   0x124/0x128/0x12C  MACCMD, GEN_IRQ_REASON (write 1 to clear), IRQ mask:
@@ -168,24 +170,25 @@ class RegisterFile:
 
     A model of a PHY or a radio extends it with what its registers do."""
 
-    def __init__(self, name, initial=None):
+    def __init__(self, name, initial=None, bits=16):
         self.name = name
         self.regs = dict(initial or {})
+        self.mask = (1 << bits) - 1
 
     def read(self, addr):
         return self.regs.get(addr, 0)
 
     def write(self, addr, value):
-        self.regs[addr] = value & 0xFFFF
+        self.regs[addr] = value & self.mask
 
     def known(self, addr):
         return addr in self.regs
 
     def seed(self, addr, value):
-        self.regs.setdefault(addr, value & 0xFFFF)
+        self.regs.setdefault(addr, value & self.mask)
 
     def observe(self, addr, value):
-        self.regs[addr] = value & 0xFFFF
+        self.regs[addr] = value & self.mask
 
     def latch(self, addr, bits=0):
         return None
@@ -232,11 +235,13 @@ class Chip:
         self.hw = hw
         self.devices = {name: RegisterFile(name) for name in
                         ["phy", "radio"] + [bus.name for bus in hw.buses]}
+        self.devices["template"] = RegisterFile("template", bits=32)    # cells by byte offset
         self.devices.update(devices or {})
         for dev in self.devices.values():
             dev.now = self.us
         self.radio = self.devices["radio"]
         self.phy = self.devices["phy"]
+        self.template = self.devices["template"]
         if hw.four_wire:
             self.phy = buses.FourWireBus(hw.four_wire, self.phy, self.radio)
         reach = dict(self.devices, phy=self.phy)
@@ -269,7 +274,6 @@ class Chip:
         self.ucode = []                 # program memory, 32-bit cells
         self.ucode_dirty = False
         self.obj_hw, self.obj_rcmta = {}, {}
-        self.template = {}              # template RAM, 32-bit cells by byte offset
         self.ram_control = 0
         self.phy_addr = self.radio_addr = 0
         self.mmio = {}                  # registers without a meaning here
@@ -418,7 +422,7 @@ class Chip:
         elif off == RAM_CONTROL:
             self.ram_control = val & 0xFFFFFFFF
         elif off == RAM_DATA:
-            self.template[self.ram_control & ~3] = val & 0xFFFFFFFF
+            self.template.write(self.ram_control & ~3, val)
             self.ram_control = (self.ram_control + 4) & 0xFFFFFFFF
         elif off == PHY_CONTROL:
             self.phy_addr = val & 0xFFFF

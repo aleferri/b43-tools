@@ -34,7 +34,14 @@ FIFO: the TX header in the firmware's format, then the frame.
                  engine conditions follow, as after its tx_go), none rewinds
                  to the frame's start (ucode30_mimo 0x019E, before it skips
                  the TX header up to the PLCP). COND_TX_BUSY while a copy
-                 lasts.
+                 lasts. From template RAM, 1 copies TX_COUNT bytes from the
+                 template TX pointer (SPR 0x0A6, in the profile's tram_unit):
+                 the beacon's TIM, for its DTIM count (ucode30_mimo
+                 0x03D1..0x03D7, ucode11 0x0326..0x032C).
+  template data  a write of SPR 0x0B0 or 0x0B1 goes to its half of the
+                 template RAM cell at the pointer in SPR 0x0A8 (ucode30_mimo
+                 0x03E6..0x03EC); on which of the two the hardware stores
+                 the cell is not known.
   TX_STATUS0     a write with bit 0 set queues SPR_TX_STATUS0..3 as the two
                  words b43 reads from XMITSTAT_0/1: STATUS1 << 16 | STATUS0,
                  STATUS3 << 16 | STATUS2 (`status`).
@@ -82,6 +89,8 @@ SPR_TXE0_SELECT, SPR_TXE0_TX_COUNT, SPR_TXE0_TX_SHM_ADDR = 0x0B4, 0x0B5, 0x0B6
 FIFO_CMD_TXDONE, FIFO_CMD_COPY = 0x2000, 0x4000
 SELECT_DST, SELECT_DST_SHM, SELECT_DST_PHY, SELECT_DST_DISCARD = 0x3, 0x1, 0x2, 0x3
 SELECT_USE_TXCNT, SELECT_SRC_TRAM = 0x4, 0x0800
+SPR_TXE0_TPL_TXPTR, SPR_TXE0_TPL_PTR = 0x0A6, 0x0A8
+TPL_DATA = (0x0B0, 0x0B1)       # the cell at SPR_TXE0_TPL_PTR, low half first
 COND_TX_BUSY = 0x2F             # OpenFWWF's COND_TX_BUSY
 COPY_BYTES_PER_US = 400         # FIFO to shared memory, a model
 FIFOS = 8
@@ -91,7 +100,7 @@ WEP_RX, WEP40_MODE, WEP40_RX = 0x0200, 0x01F0, 0x0150
 PHY_TXERR = 0x007               # AC-PHY: the latched TX errors, write 1 to clear
 TXERR_UNDERFLOW, TXERR_OTHER = 0x2000, 0x0020
 COND_TX_POWER, COND_TX_DONE, COND_TX_UNDERFLOW, COND_TX_PHYERR = 0x21, 0x22, 0x2B, 0x2D
-WATCHED = (SPR_TXE0_FIFO_CMD, SPR_TXE0_SELECT, SPR_TX_STATUS0, SPR_WEP_CTL)
+WATCHED = (SPR_TXE0_FIFO_CMD, SPR_TXE0_SELECT, SPR_TX_STATUS0, SPR_WEP_CTL, *TPL_DATA)
 TXH_MAC_ACK = 0x01              # b43_txhdr mac_ctl: an immediate ACK wanted (pre-40)
 # no ACK within SIFS + a slot + the PHY's RX start delay after the end of a
 # frame that wants one: COND_RX_RSPTMOUT (0x23; the ucode counts it in
@@ -238,11 +247,34 @@ class TxEngine:
             w1 = (spr.get(SPR_TX_STATUS0 + 3, 0) << 16) | spr.get(SPR_TX_STATUS0 + 2, 0)
             self.status.append(TxStatus((w0, w1), c.clock))
             self.log.append((c.clock, f"TX status {w0:08x} {w1:08x}"))
+        elif n in TPL_DATA:
+            addr, half = c.m.spr.get(SPR_TXE0_TPL_PTR, 0) & ~3, 16 * TPL_DATA.index(n)
+            c.template.write(addr, c.template.read(addr) & ~(0xFFFF << half) | value << half)
+
+    def template_chunk(self):
+        """TX_COUNT bytes of template RAM from the template TX pointer."""
+        c = self.chip
+        start = c.m.spr.get(SPR_TXE0_TPL_TXPTR, 0) * c.hw.tram_unit
+        return bytes(c.template.read(at & ~3) >> 8 * (at & 3) & 0xFF
+                     for at in range(start, start + c.m.spr.get(SPR_TXE0_TX_COUNT, 0)))
+
+    def to_shm(self, chunk, source):
+        """Copy chunk to shared memory at byte address TX_SHM_ADDR."""
+        c = self.chip
+        shm = c.m.shm
+        addr = c.m.spr.get(SPR_TXE0_TX_SHM_ADDR, 0)
+        for i in range(0, len(chunk), 2):
+            w = chunk[i] | (chunk[i + 1] << 8 if i + 1 < len(chunk) else 0)
+            shm[((addr + i) >> 1) & (len(shm) - 1)] = w
+        self.busy_until = c.clock + c.rxe._clock(1 + len(chunk) / COPY_BYTES_PER_US)
+        self.log.append((c.clock, f"{source} -> SHM {addr:#06x}, {len(chunk)} bytes"))
 
     def select(self, value):
         c = self.chip
         dst = value & SELECT_DST
         if value & SELECT_SRC_TRAM:
+            if dst == SELECT_DST_SHM and value & SELECT_USE_TXCNT:
+                self.to_shm(self.template_chunk(), "template RAM")
             return
         fifo = value >> 8 & 0x7
         if not dst:
@@ -261,13 +293,7 @@ class TxEngine:
         count = spr.get(SPR_TXE0_TX_COUNT, 0) if value & SELECT_USE_TXCNT else len(frame) - self.pos
         chunk = frame[self.pos:self.pos + count]
         if dst == SELECT_DST_SHM:
-            shm = c.m.shm
-            addr = spr.get(SPR_TXE0_TX_SHM_ADDR, 0)
-            for i in range(0, len(chunk), 2):
-                w = chunk[i] | (chunk[i + 1] << 8 if i + 1 < len(chunk) else 0)
-                shm[((addr + i) >> 1) & (len(shm) - 1)] = w
-            self.busy_until = c.clock + c.rxe._clock(1 + len(chunk) / COPY_BYTES_PER_US)
-            self.log.append((c.clock, f"FIFO {fifo} -> SHM {addr:#06x}, {len(chunk)} bytes"))
+            self.to_shm(chunk, f"FIFO {fifo}")
         elif dst == SELECT_DST_PHY:
             self.sent.append((c.clock, fifo, bytes(chunk), spr.get(SPR_TXE0_WM0, 0)))
             if frame[0] & TXH_MAC_ACK:

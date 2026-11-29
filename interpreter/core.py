@@ -15,12 +15,13 @@ each generation: OpenFWWF for corerev 5, the DSL-3580_EU driver's ucode for
 the others (STATUS.md).
 
   isa         psm5 up to corerev 14, psm15 from 15 (b43-asm's %arch mapping)
-  buses       address/command SPR and data SPR of each indirect register
+  buses       address/command SPR and data SPRs of each indirect register
               interface, named after the device behind it (buses.SprBus)
   four_wire   the PHY registers through which the ucode reaches the radio
               where it has no bus of its own (buses.FourWireBus)
   handshakes  SPR bits the ucode sets and waits on, answered at once
   tx_go       the SPR write that launches a prepared frame
+  tram_unit   bytes a unit of the template TX pointer (SPR 0x0A6) addresses
   host_regs   IHR registers that answer host accesses on their own
 
 A revision without a ucode of its own gets the profile of its generation,
@@ -56,9 +57,11 @@ class BusCommand:
 
 @dataclass(frozen=True)
 class IndirectBus:
+    """`data_sprs` hold the register, or the cell of a wider device, low half
+    first."""
     name: str
     addr_spr: int
-    data_spr: int
+    data_sprs: tuple
     command: BusCommand
 
 
@@ -132,6 +135,7 @@ class Core:
     read_from: tuple        # corerevs whose ucode this profile was read from
     host_regs: tuple = ()
     four_wire: FourWire = None
+    tram_unit: int = 4
     assumed: bool = False
 
 
@@ -142,10 +146,15 @@ CMD_D11 = BusCommand(read=0x1000, write=0x2000, busy=0x4000, addr_mask=0x0FFF)
 # a read.
 CMD_GO = BusCommand(read=0x6000, write=0x4000, busy=0x4000, addr_mask=0x1FFF)
 
-PHY_D11 = IndirectBus("phy", 0x018, 0x019, CMD_D11)
-PHY_GO = IndirectBus("phy", 0x018, 0x019, CMD_GO)
+PHY_D11 = IndirectBus("phy", 0x018, (0x019,), CMD_D11)
+PHY_GO = IndirectBus("phy", 0x018, (0x019,), CMD_GO)
 # From corerev 24 (STATUS.md).
-RADIO = IndirectBus("radio", 0x030, 0x031, CMD_D11)
+RADIO = IndirectBus("radio", 0x030, (0x031,), CMD_D11)
+# Template RAM from corerev 40, d11.h's XmtTemplatePtr and XmtTemplateDataLo/Hi:
+# bit 1 of the pointer reads the cell at it, bit 0 writes it, each cleared
+# when done (ucode42 0x0434..0x0450, the DTIM count of the beacon's TIM).
+TEMPLATE40 = IndirectBus("template", 0x0B2, (0x0B0, 0x0B1),
+                         BusCommand(read=0x0002, write=0x0001, busy=0, addr_mask=0xFFFC))
 # Up to corerev 23: b43's B43_NPHY_4WI_ADDR and B43_NPHY_4WI_DATALO.
 FOUR_WIRE = FourWire(addr=0x00B, data=0x00D)
 
@@ -179,14 +188,14 @@ AGGFIFODATA0_GO = HostTaken(spr=0x098, bits=0x8000)
 _PROFILES = (
     ((5, 14), Core(corerev=5, isa=psm5, buses=(PHY_D11,),
                    handshakes=(RXE_SUSPEND, CRYPT_GO, ADDR_CMD), tx_go=TX_TEMPLATE,
-                   read_from=(5, 11))),
+                   read_from=(5, 11), tram_unit=1)),
     ((15, 23), Core(corerev=22, isa=psm15, buses=(PHY_D11,),
                     handshakes=(RXE_SUSPEND, CORECTL, CRYPT_GO, ADDR_CMD), tx_go=TX_TEMPLATE,
                     read_from=(16, 22), four_wire=FOUR_WIRE)),
     ((24, 39), Core(corerev=24, isa=psm15, buses=(PHY_D11, RADIO),
                     handshakes=(RXE_SUSPEND, CORECTL, CRYPT_GO, ADDR_CMD), tx_go=TX_TEMPLATE,
                     read_from=(24, 26, 29, 30))),
-    ((40, None), Core(corerev=42, isa=psm15, buses=(PHY_GO, RADIO),
+    ((40, None), Core(corerev=42, isa=psm15, buses=(PHY_GO, RADIO, TEMPLATE40),
                       handshakes=(CORECTL, ADDR_CMD), tx_go=TX_SERIAL,
                       read_from=(40, 42, 49),
                       host_regs=(XMTFIFOCMD_BUSY, AGGFIFODATA0_GO))),

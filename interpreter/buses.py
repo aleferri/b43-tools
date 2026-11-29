@@ -13,8 +13,9 @@
 """The protocols through which the ucode reaches the PHY and the radio, as
 core.py's profiles describe them, over the devices of devices.py:
 
-  SprBus      a command SPR (register, read or write, busy) and a data SPR:
-              the PHY on every core, the radio from corerev 24
+  SprBus      a command SPR (register, read or write, busy) and the data SPRs
+              of a register or cell: the PHY on every core, the radio from
+              corerev 24, template RAM from corerev 40
   FourWireBus the radio behind two PHY registers, up to corerev 23, for
               ucode and host alike
 
@@ -41,7 +42,8 @@ class SprBus:
             kind = spec.command.command(cmd)
             if kind is None:
                 return None
-            value = m.spr.get(spec.data_spr, 0) if kind == "write" else None
+            value = sum(m.spr.get(spr, 0) << 16 * i for i, spr in enumerate(spec.data_sprs)) \
+                if kind == "write" else None
             self.pending = [kind, cmd, value, self.latency]
             if self.latency:
                 m.store(("spr", spec.addr_spr), cmd | spec.command.busy)
@@ -56,7 +58,8 @@ class SprBus:
             source = "host" if self.device.known(addr) else "never set"
             timed = self.device.waiting()
             value = self.device.read(addr)
-            m.store(("spr", spec.data_spr), value)
+            for i, spr in enumerate(spec.data_sprs):
+                m.store(("spr", spr), value >> 16 * i & 0xFFFF)
         else:
             source = "ucode"
             self.device.write(addr, value)
