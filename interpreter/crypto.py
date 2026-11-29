@@ -10,7 +10,8 @@ The ucode programs it so for a frame whose transmitter has a key (condition
   SPR 0x1E2   written twice: the MAC header's length, then the CCMP header's
               place (header length + 6; 0x1A / 0x20 for QoS data). 784.2
               writes the pair for every frame once its header is in.
-  SPR 0x1E3   the MPDU's length (written at the frame's start).
+  SPR 0x1E3   the MPDU's length with the FCS (the PLCP's length; written at
+              the frame's start), read by the engine at the start.
   WEP_CTL     (SPR 0x1E0) the key's index / algorithm word from b43-next's key
               index block ((slot << 4) | algorithm, 5 AES), then
   SPR 0x1E4   0x0100, and the key's 8 words into
@@ -33,22 +34,27 @@ What the chip shows of it:
   - The frame reaches the host decrypted in place: the CCMP header kept, the
     plaintext from right after it, the MIC and FCS behind it as received.
 
-Not known, so a choice (pad_rule): how the engine accounts for the RXE's
-2-byte pad of a QoS frame. Under 784.2 the decryption lines up; under other
-ucode42 builds on the chip it comes out 2 bytes early in some sessions and
-right in others, with the same writes. "start" (the default) counts the pad
-when FIFOCTL1 bit 5 was set before the start, "always" and "never" fix it.
-"start" fits 784.2 (pad request at 37 us, start at 48 us) but not the chip
-under other builds: one with the request after the start decrypted right in
-its first sessions (the rule says early), one with it before came out early
-(the rule says right), and both changed state within sessions.
-Nor modelled: the MIC check's outcome (no RX status bit for it has been seen),
+SPR 0x1E3 at the start decides the RXE pad's accounting (pad_rule "len",
+the default). A ucode42 build on the chip whose frame-start write sometimes
+skipped (it waited 10 us for the PLCP in SHM) decrypted 2 bytes early in
+every frame with 0x1E3 0 at the start (416 frames): the pad not counted, PN
+overwritten, no plaintext. It decrypted right in every frame with 0x1E3
+nonzero (399; there a stale 0x00AB). With 0x1E3 the L-SIG length at the start
+it was right from the first frame in 3 of 3 sessions, and whole 1400-byte
+echo requests reached the router's IP layer, 1563 of 1563 with good ICMP
+checksums. Frames decrypted under the stale 0x00AB did not reach IP (0 of
+600), so the engine is taken to stop at a nonzero length: the ciphertext
+from MPDU offset 0x1E3 - 12 on stays as received. Where exactly it stops under
+a short length was not measured; with 0x1E3 0 the early frames were decrypted
+on (the PN overwritten), so 0 is taken as no limit. "start" (the pad counted when FIFOCTL1 bit 5 was set
+before the start), "always" and "never" are the older choices.
+Not modelled: the MIC check's outcome (no RX status bit for it has been seen),
 TKIP and WEP, the transmit side (WEP_CTL 0x0040 / 0x0010, 0x1F0-0x1F4)."""
 import os
 
 SPR_WEP_CTL, SPR_CRYPT_PROG, SPR_CRYPT_OFF, SPR_CRYPT_LEN = 0x1E0, 0x1E1, 0x1E2, 0x1E3
 SPR_CRYPT_KCTL, SPR_CRYPT_KEY = 0x1E4, 0x1E5
-WATCHED = (SPR_WEP_CTL, SPR_CRYPT_OFF, SPR_CRYPT_KCTL, SPR_CRYPT_KEY)
+WATCHED = (SPR_WEP_CTL, SPR_CRYPT_OFF, SPR_CRYPT_KCTL, SPR_CRYPT_KEY)  # SPR_CRYPT_LEN is read at the start
 WEP_START, WEP_DONE, WEP_FAULT, WEP_ARMED = 0x0110, 0x0080, 0x8000, 0x0100
 ALG_AES = 5
 PROG_START, PROG_END = 0x0003, 0x0A0B
@@ -79,12 +85,12 @@ def ccmp_nonce(mac):
 class CryptoEngine:
     def __init__(self, chip, pad_rule=None):
         self.chip = chip
-        self.pad_rule = pad_rule or os.environ.get("VCHIP_CRYPTO_PAD", "start")
+        self.pad_rule = pad_rule or os.environ.get("VCHIP_CRYPTO_PAD", "len")
         self.key_words = []
         self.loading = False
         self.offsets = []           # the last two SPR 0x1E2 writes
         self.fault = False          # bit 15, latched
-        self.active = None          # (key, header length, CCMP header place, pad counted) of a started frame
+        self.active = None          # (key, header length, CCMP header place, pad counted, 0x1E3) of a started frame
         self.log = []               # (clock, event)
 
     # ---- the ucode's writes ----
@@ -119,10 +125,12 @@ class CryptoEngine:
         key = b"".join(w.to_bytes(2, "little") for w in self.key_words)
         hdr_len, ccmp_at = (self.offsets + [0, 0])[:2] if len(self.offsets) == 2 else (0, 0)
         padded = bool(c.m.spr.get(0x004, 0) & FIFOCTL1_PAD)
-        counted = {"always": True, "never": False}.get(self.pad_rule, padded)
-        self.active = (key, hdr_len, ccmp_at, counted)
+        length = c.m.spr.get(SPR_CRYPT_LEN, 0) & 0xFFFF
+        counted = {"always": True, "never": False, "start": padded}.get(self.pad_rule, length != 0)
+        self.active = (key, hdr_len, ccmp_at, counted, length)
         c.m.spr[SPR_CRYPT_PROG] = PROG_START
-        self.log.append((c.clock, f"start, offsets {hdr_len:#x} / {ccmp_at:#x}, pad {'counted' if counted else 'not counted'}"))
+        self.log.append((c.clock, f"start, offsets {hdr_len:#x} / {ccmp_at:#x}, length {length:#x}, "
+                                  f"pad {'counted' if counted else 'not counted'}"))
 
     # ---- the frame ----
     def deliver(self, data, pad):
@@ -132,7 +140,7 @@ class CryptoEngine:
         c = self.chip
         if self.active is None:
             return data
-        key, hdr_len, ccmp_at, counted = self.active
+        key, hdr_len, ccmp_at, counted, length = self.active
         self.active = None
         c.m.spr[SPR_CRYPT_PROG] = PROG_END
         c.m.spr[SPR_WEP_CTL] = c.m.spr.get(SPR_WEP_CTL, 0) | WEP_DONE
@@ -148,6 +156,8 @@ class CryptoEngine:
         mac = buf[at - hdr_len:]
         nonce, _ = ccmp_nonce(bytes(mac[:hdr_len]) + bytes(buf[at:at + 8]))
         start, end = at + 8, len(buf) - 8 - 4       # the MIC and the FCS stay
+        if length and self.pad_rule not in ("always", "never", "start"):
+            end = min(end, at - hdr_len + length - 8 - 4)   # a nonzero MPDU length cuts the engine short
         out = bytearray(buf)
         for i, off in enumerate(range(start, max(start, end), 16)):
             ks = aes(bytes((0x01,)) + nonce + (i + 1).to_bytes(2, "big"))
