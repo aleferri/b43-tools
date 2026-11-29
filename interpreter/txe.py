@@ -466,6 +466,17 @@ class TxEngine40(TxEngine):
         self.log.append((c.clock, f"FIFO {self.cur} [{start}:+{count}] -> SHM {addr:#06x}, "
                                   f"command {value:#06x}"))
 
+    def tick(self):
+        """The copy's end also clears the go bit (15) of the read command in
+        SPR 0x093: on the RT-AC56U's BCM4352 a read left 0x0180 / 0x0580
+        there once done (MMIO 0x526 sampled under 784.2's ucode42 and under
+        the open ucode), so a ucode polling bit 15 for the end sees it."""
+        was = self.busy_until
+        super().tick()
+        if was is not None and self.busy_until is None:
+            spr = self.chip.m.spr
+            spr[SPR_TXE40_CMD] = spr.get(SPR_TXE40_CMD, 0) & ~TXE40_GO
+
     def aggregate(self, fifo):
         """The frame handed over and the ones after it that the AQM takes, up
         to AQMAggParams' count (1 outside an A-MPDU, 0x1279): each one
