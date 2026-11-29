@@ -96,7 +96,6 @@ COPY_BYTES_PER_US = 400         # FIFO to shared memory, a model
 FIFOS = 8
 SPR_TXE0_CTL, SPR_TXE0_AUX, SPR_TXE0_WM0 = 0x080, 0x081, 0x084
 SPR_WEP_CTL = 0x1E0
-WEP_RX, WEP40_MODE, WEP40_RX = 0x0200, 0x01F0, 0x0150
 PHY_TXERR = 0x007               # AC-PHY: the latched TX errors, write 1 to clear
 TXERR_UNDERFLOW, TXERR_OTHER = 0x2000, 0x0020
 COND_TX_POWER, COND_TX_DONE, COND_TX_UNDERFLOW, COND_TX_PHYERR = 0x21, 0x22, 0x2B, 0x2D
@@ -201,9 +200,8 @@ class TxEngine:
         return True
 
     def crypto_rx(self, wep_ctl):
-        if self.chip.hw.corerev >= 40:
-            return wep_ctl & WEP40_MODE == WEP40_RX
-        return bool(wep_ctl & WEP_RX)
+        mask, value = self.chip.hw.crypto.rx_mode
+        return wep_ctl & mask == value
 
     def fault(self, err):
         """The frame ends in the TX errors err: no COND_TX_DONE and no

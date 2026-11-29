@@ -15,7 +15,7 @@ The ucode programs it so for a frame whose transmitter has a key (condition
   WEP_CTL     (SPR 0x1E0) the key's index / algorithm word from b43-next's key
               index block ((slot << 4) | algorithm, 5 AES), then
   SPR 0x1E4   0x0100, and the key's 8 words into
-  SPR 0x1E5   (16 bytes, little-endian words), then
+  SPR 0x1E5   (16 bytes, little-endian words), the profile's key port, then
   WEP_CTL     that word | 0x0110: the start (0x0155 for slot 4).
   SPR 0x262   8 after the start (4 after the address lookup before it).
 
@@ -53,8 +53,6 @@ TKIP and WEP, the transmit side (WEP_CTL 0x0040 / 0x0010, 0x1F0-0x1F4)."""
 import os
 
 SPR_WEP_CTL, SPR_CRYPT_PROG, SPR_CRYPT_OFF, SPR_CRYPT_LEN = 0x1E0, 0x1E1, 0x1E2, 0x1E3
-SPR_CRYPT_KCTL, SPR_CRYPT_KEY = 0x1E4, 0x1E5
-WATCHED = (SPR_WEP_CTL, SPR_CRYPT_OFF, SPR_CRYPT_KCTL, SPR_CRYPT_KEY)  # SPR_CRYPT_LEN is read at the start
 WEP_START, WEP_DONE, WEP_FAULT, WEP_ARMED = 0x0110, 0x0080, 0x8000, 0x0100
 ALG_AES = 5
 PROG_START, PROG_END = 0x0003, 0x0A0B
@@ -86,6 +84,9 @@ class CryptoEngine:
     def __init__(self, chip, pad_rule=None):
         self.chip = chip
         self.pad_rule = pad_rule or os.environ.get("VCHIP_CRYPTO_PAD", "len")
+        self.key = chip.hw.crypto.key
+        # the SPRs whose writes it acts on; SPR_CRYPT_LEN is read at the start
+        self.watched = {SPR_WEP_CTL, SPR_CRYPT_OFF, self.key.ctl, self.key.data}
         self.key_words = []
         self.loading = False
         self.offsets = []           # the last two SPR 0x1E2 writes
@@ -96,9 +97,9 @@ class CryptoEngine:
     # ---- the ucode's writes ----
     def written(self, n, old, new):
         c = self.chip
-        if n == SPR_CRYPT_KCTL and new & 0x0100:
+        if n == self.key.ctl and new & self.key.start:
             self.key_words, self.loading = [], True
-        elif n == SPR_CRYPT_KEY and self.loading:
+        elif n == self.key.data and self.loading:
             self.key_words.append(new & 0xFFFF)
             if len(self.key_words) == 8:
                 self.loading = False

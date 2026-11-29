@@ -101,6 +101,9 @@ Hardware read from the ucode
 - Operating mode: conditions 0x3D and 0x3E as MACCONTROL's INFRA and AP, a
   reading of the ucode (core.py). A station sends no beacon; an AP with a
   DTIM period (SHM 0x12) patches the beacon's TIM in template RAM.
+- Crypto: the key reaches the engine through a control and a data SPR,
+  0x1E3/0x1E2 up to corerev 30 and 0x1E4/0x1E5 on 40 and 42 (core.py's key
+  port). Only the corerev 40+ engine is modelled, for reception (crypto.py).
 - Handshakes: every ucode sets bit 2 of SPR_RXE_FIFOCTL1 before a MAC
   suspend and waits for it to clear; the arch15 ones set bit 5 of SPR 0x078
   and wait for bit 13.

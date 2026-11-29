@@ -21,6 +21,7 @@ the others (STATUS.md).
               where it has no bus of its own (buses.FourWireBus)
   handshakes  SPR bits the ucode sets and waits on, answered at once
   tx_go       the SPR write that launches a prepared frame
+  crypto      the crypto engine's key port and its RX mode
   tram_unit   bytes a unit of the template TX pointer (SPR 0x0A6) addresses
   host_regs   IHR registers that answer host accesses on their own
   macctl_conds  conditions that follow MACCONTROL bits
@@ -126,6 +127,24 @@ class SprTrigger:
     bits: int
 
 
+@dataclass(frozen=True)
+class KeyPort:
+    """The crypto engine's key memory: a write of `ctl` with `start` set
+    opens a segment, which its other bits name; each write of `data` adds a
+    word to it."""
+    ctl: int
+    data: int
+    start: int = 0x0100
+
+
+@dataclass(frozen=True)
+class Crypto:
+    """The crypto engine as the ucode drives it. `rx_mode` is the (mask,
+    value) of SPR_WEP_CTL with the engine receiving."""
+    key: KeyPort
+    rx_mode: tuple
+
+
 # ENABLED is OpenFWWF's COND_MACEN. INFRA and AP are a reading of the ucode:
 # none tests bits 1 and 2 of SPR_MAC_CTLHI, every one tests 0x3D and 0x3E
 # where the modes differ. OpenFWWF's prepare_beacon_tx sends no beacon with
@@ -142,6 +161,7 @@ class Core:
     handshakes: tuple
     tx_go: SprTrigger
     read_from: tuple        # corerevs whose ucode this profile was read from
+    crypto: Crypto
     host_regs: tuple = ()
     four_wire: FourWire = None
     tram_unit: int = 4
@@ -181,6 +201,16 @@ CORECTL = SprFollow(spr=0x078, request=0x0020, ack=0x2000)
 # real headers.
 CRYPT_GO = SprSelfClear(spr=0x1E0, bits=0x8000)
 
+# A key is 8 words after 0x0110 in the key port's control (ucode30_mimo
+# 0x0E6D..0x0E80; ucode11 and ucode16_mimo write 0x0110 alike), 8 zero words
+# and a WEP_CTL write before them for the ucode's algorithm 2; algorithm 6
+# has two segments, 0x0100 and 0x0101 (0x0E86..0x0E98). From corerev 40 it
+# follows 0x0100, with 4 more words for algorithm 2, and algorithm 7 has a
+# second segment, 0x0108 (ucode42 0x0E8A..0x0EAD). The RX modes are those
+# txe.py's underflows were measured with.
+CRYPTO = Crypto(key=KeyPort(ctl=0x1E3, data=0x1E2), rx_mode=(0x0200, 0x0200))
+CRYPTO40 = Crypto(key=KeyPort(ctl=0x1E4, data=0x1E5), rx_mode=(0x01F0, 0x0150))
+
 # SPR 0x1F0 bit 2: a command the ucode gives with an address from the TX
 # header in SPR 0x1F2..0x1F4, then waits for the bit to clear (ucode30_mimo
 # 0x02BC/0x02CC, ucode11 0x023D; ucode42 waits on it too). Answered at once.
@@ -198,16 +228,16 @@ AGGFIFODATA0_GO = HostTaken(spr=0x098, bits=0x8000)
 _PROFILES = (
     ((5, 14), Core(corerev=5, isa=psm5, buses=(PHY_D11,),
                    handshakes=(RXE_SUSPEND, CRYPT_GO, ADDR_CMD), tx_go=TX_TEMPLATE,
-                   read_from=(5, 11), tram_unit=1)),
+                   read_from=(5, 11), crypto=CRYPTO, tram_unit=1)),
     ((15, 23), Core(corerev=22, isa=psm15, buses=(PHY_D11,),
                     handshakes=(RXE_SUSPEND, CORECTL, CRYPT_GO, ADDR_CMD), tx_go=TX_TEMPLATE,
-                    read_from=(16, 22), four_wire=FOUR_WIRE)),
+                    read_from=(16, 22), crypto=CRYPTO, four_wire=FOUR_WIRE)),
     ((24, 39), Core(corerev=24, isa=psm15, buses=(PHY_D11, RADIO),
                     handshakes=(RXE_SUSPEND, CORECTL, CRYPT_GO, ADDR_CMD), tx_go=TX_TEMPLATE,
-                    read_from=(24, 26, 29, 30))),
+                    read_from=(24, 26, 29, 30), crypto=CRYPTO)),
     ((40, None), Core(corerev=42, isa=psm15, buses=(PHY_GO, RADIO, TEMPLATE40),
                       handshakes=(CORECTL, ADDR_CMD), tx_go=TX_SERIAL,
-                      read_from=(40, 42, 49),
+                      read_from=(40, 42, 49), crypto=CRYPTO40,
                       host_regs=(XMTFIFOCMD_BUSY, AGGFIFODATA0_GO))),
 )
 

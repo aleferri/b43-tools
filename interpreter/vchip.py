@@ -314,8 +314,7 @@ class Chip:
         the ucode starts the engine on reach the host decrypted."""
         import crypto
         self.crypto = crypto.CryptoEngine(self, pad_rule)
-        self.crypto_watched = set(crypto.WATCHED)
-        self.watched |= self.crypto_watched
+        self.watched |= self.crypto.watched
         return self.crypto
 
     def spr_write(self, n, val):
@@ -700,7 +699,7 @@ class Chip:
                 self.rxe.mark_written()
             elif n in (txe.WATCHED40 if self.hw.corerev >= 40 else txe.WATCHED):
                 self.txe.writes.append((n, new))
-        if self.crypto is not None and kind == "spr" and n in self.crypto_watched:
+        if self.crypto is not None and kind == "spr" and n in self.crypto.watched:
             self.crypto.written(n, old, new)
         if self.recording:
             self.recorder.store(loc, old, new)
