@@ -130,7 +130,7 @@ first wait on the hardware: the PHY register interface (SPR 0x018/0x019) and
 the SPR handshakes of the boot, then the main loop's external conditions.
 `lockstep.py` runs the whole program against a host op stream, with the PHY
 interface and the handshakes modelled as `core.py` describes them for the core
-revision, and COND_MACEN taken from MACCONTROL; from PC 0 it boots both the
+revision, and COND_MACEN and the modes (0x3D, 0x3E) taken from MACCONTROL; from PC 0 it boots both the
 0x3A0 and the 0x310 builds of corerev 42, the corerev 22 `ucode22_mimo` and
 OpenFWWF to their main loop. Every other `jext`/`jnext` condition stays false.
 
@@ -289,10 +289,10 @@ to the next TBTT. Raising one condition at a time on an idle, enabled ucode
 both families, through bit 12 of SPR_BRC.
 
     cpu0 MAC.MCTRL val=0x04000404
-    cpu0 MAC.MCTRL val=0x04020402
+    cpu0 MAC.MCTRL val=0x04060402
     cpu0 REG.WR off=0x0188 val=0x00640000
     cpu0 REG.WR off=0x018c val=0x00019000
-    cpu0 MAC.MCTRL val=0x04020403
+    cpu0 MAC.MCTRL val=0x04060403
     cpu0 MAC.MCMD val=0x00000003
     cpu0 WAIT us=0x00060000
 

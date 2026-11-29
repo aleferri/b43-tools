@@ -23,6 +23,7 @@ the others (STATUS.md).
   tx_go       the SPR write that launches a prepared frame
   tram_unit   bytes a unit of the template TX pointer (SPR 0x0A6) addresses
   host_regs   IHR registers that answer host accesses on their own
+  macctl_conds  conditions that follow MACCONTROL bits
 
 A revision without a ucode of its own gets the profile of its generation,
 marked as assumed.
@@ -125,6 +126,14 @@ class SprTrigger:
     bits: int
 
 
+# ENABLED is OpenFWWF's COND_MACEN. INFRA and AP are a reading of the ucode:
+# none tests bits 1 and 2 of SPR_MAC_CTLHI, every one tests 0x3D and 0x3E
+# where the modes differ. OpenFWWF's prepare_beacon_tx sends no beacon with
+# 0x3D and not 0x3E (a station); ucode42 patches the TIM only with 0x3D
+# (0x0415), ucode30_mimo and ucode11 alike.
+MACCTL_CONDS = ((0x24, 0x00000001), (0x3D, 0x00020000), (0x3E, 0x00040000))
+
+
 @dataclass(frozen=True)
 class Core:
     corerev: int
@@ -136,6 +145,7 @@ class Core:
     host_regs: tuple = ()
     four_wire: FourWire = None
     tram_unit: int = 4
+    macctl_conds: tuple = MACCTL_CONDS      # (condition, MACCONTROL bits)
     assumed: bool = False
 
 

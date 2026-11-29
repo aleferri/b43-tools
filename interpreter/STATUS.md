@@ -98,6 +98,9 @@ Hardware read from the ucode
   then only the data: N and HT through 0x072/0x073/0x074, AC with the table
   in 0x00D, the offset in 0x00E and the data in 0x00F/0x010, the high half
   first.
+- Operating mode: conditions 0x3D and 0x3E as MACCONTROL's INFRA and AP, a
+  reading of the ucode (core.py). A station sends no beacon; an AP with a
+  DTIM period (SHM 0x12) patches the beacon's TIM in template RAM.
 - Handshakes: every ucode sets bit 2 of SPR_RXE_FIFOCTL1 before a MAC
   suspend and waits for it to clear; the arch15 ones set bit 5 of SPR 0x078
   and wait for bit 13.
@@ -127,8 +130,9 @@ Not modelled, or not known
 - The PHY revision: `fwmatrix.py` gives the type only.
 - Other values in SPR_TXE0_SELECT (low bits 0x05, 0x07, 0x43) do not launch
   a frame.
-- External conditions other than COND_TRUE, COND_MACEN, the TX engine's,
-  the TBTT and condition register 4 stay false; their names are OpenFWWF's.
+- External conditions other than COND_TRUE, COND_MACEN, the modes, the TX
+  engine's, the TBTT and condition register 4 stay false; their names are
+  OpenFWWF's.
 - arch5: nothing measured on hardware.
 - Revisions other than 5, 11, 16, 22, 24, 26, 29, 30, 40, 42, 49: profile of
   their generation, reported as assumed. Corerev 4 and earlier: no

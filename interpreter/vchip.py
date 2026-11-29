@@ -43,7 +43,8 @@ PSM_RUN, as brcms_b_coreinit writes them.
 
 The ucode reaches the profile's buses, a transaction taking bus_latency
 instructions (0: it completes after the one that issued it).
-Conditions: COND_TRUE, COND_MACEN from MACCONTROL.ENABLED, condition register
+Conditions: COND_TRUE, the profile's macctl_conds from MACCONTROL (enabled,
+INFRA, AP), condition register
 4 (0x40..0x4F) from SPR_BRC, 5 (0x50..0x5F) from SPR_PSM_COND; with a TX
 engine (IFS, START, DONE in instructions) COND_TX_NOW after bit 0 of
 SPR_TXE0_CTL, COND_TX_POWER and COND_TX_DONE after the profile's tx_go, the TX
@@ -80,12 +81,11 @@ import rxe
 import txe
 
 MACCTL, MACCMD, IRQ_REASON, IRQ_MASK = 0x120, 0x124, 0x128, 0x12C
-MACCTL_ENABLED, MACCTL_PSM_RUN, MACCTL_PSM_JMP0 = 0x1, 0x2, 0x4
+MACCTL_PSM_RUN, MACCTL_PSM_JMP0 = 0x2, 0x4
 IHR_BASE = 0x400
 SPR_MAX_NAP, SPR_MAC_CTLHI, SPR_IRQ_LO, SPR_IRQ_HI = 0x040, 0x041, 0x042, 0x043
 SPR_IRQMASK_LO, SPR_IRQMASK_HI, SPR_MAC_CMD = 0x044, 0x045, 0x047
 MMIO_PHY_VER = 0x3E0
-COND_MACEN = 0x24
 COND_TX_NOW, COND_TX_POWER, COND_TX_DONE = 0x20, 0x21, 0x22
 CONDREG_BRC = 0x40              # condition register 4 mirrors SPR_BRC
 CONDREG_PSM = 0x50              # condition register 5 mirrors SPR_PSM_COND
@@ -624,11 +624,12 @@ class Chip:
         brc = self.m.spr.get(SPR_BRC, 0)
         psm = self.m.spr.get(SPR_PSM_COND, 0)
         held = self.held()
-        key = (self.macctl & MACCTL_ENABLED, brc, psm, tuple(sorted(held)) if held else ())
+        mode = tuple(bool(self.macctl & bits) for _sel, bits in self.hw.macctl_conds)
+        key = (mode, brc, psm, tuple(sorted(held)) if held else ())
         if key == self.flags_key:
             return
         self.flags_key = key
-        flags = {COND_MACEN: bool(self.macctl & MACCTL_ENABLED)}
+        flags = {sel: on for (sel, _bits), on in zip(self.hw.macctl_conds, mode)}
         for bit in range(16):
             flags[CONDREG_BRC | bit] = bool(brc >> bit & 1)
             flags[CONDREG_PSM | bit] = bool(psm >> bit & 1)
