@@ -205,9 +205,9 @@ def main():
                     help="initvals and bsinitvals, where fwmatrix.py finds none")
     ap.add_argument("--mbps", type=float, default=None,
                     help="the frame's rate in Mb/s, for its air time (default 6)")
-    ap.add_argument("--crypto", nargs="?", const="start", default=None, metavar="PAD_RULE",
-                    help="corerev 40+: the RX crypto engine model (crypto.py); PAD_RULE start / always / never "
-                    "(how it counts the RXE's 2-byte pad; default start)")
+    ap.add_argument("--crypto", nargs="?", const="len", default=None, metavar="PAD_RULE",
+                    help="corerev 40+: the RX crypto engine model (crypto.py); PAD_RULE len / start / always / never "
+                    "(how it counts the RXE's 2-byte pad; default len: by SPR 0x1E3 at the start)")
     ap.add_argument("--rx-buffer", metavar="BYTES|chip", default=None,
                     help="cut a frame the ucode has not let stream at BYTES ('chip': the "
                     "RT-AC56U's size for the corerev, rxe.RX_BUFFER_CHIP)")
