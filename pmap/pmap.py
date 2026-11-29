@@ -16,6 +16,10 @@ register's first N reads is an input of its own, otherwise all its reads
 together. Its 4 values are distinct primes, hence pairwise coprime, near
 1/8, 3/8, 5/8 and 7/8 of the register's range, none its baseline value.
 
+A read in a poll, a register read twice or more in a row with nothing else
+in between, is served as captured: what a poll that never ends does is a
+map of its own, --polls, which changes those reads only.
+
 An output is a register the driver writes: PHY addr, RAD addr, SHM addr
 (the object window's index), MMIO off/bits. It changed when the sequence
 of values written to it differs from the baseline's.
@@ -61,10 +65,13 @@ DONE = "== done"
 
 
 def parse_log(path):
-    """The reads (input key -> values in order) and the outputs (output key
-    -> values written in order) of a boardx.py log."""
-    reads, outputs = {}, {}
+    """The reads (input key -> values in order), the outputs (output key ->
+    values written in order) and the polls (input key -> the numbers of its
+    reads in one) of a boardx.py log. A poll is a register read twice or
+    more in a row, with nothing else in between."""
+    reads, outputs, polls = {}, {}, {}
     index = {}
+    last, run = None, []
     pidx = ridx = oidx = 0
     with open(path) as f:
         for line in f:
@@ -77,6 +84,13 @@ def parse_log(path):
                 key = (f"{kind}:{index.get(kind, 0):#x}" if kind
                        else f"mmio{bits}:{off:#x}")
                 reads.setdefault(key, []).append(val)
+                n = len(reads[key])
+                if key != last:
+                    run = []
+                run.append(n)
+                if len(run) >= 2:
+                    polls.setdefault(key, set()).update(run)
+                last = key
                 continue
             if off in INDEX:
                 index[INDEX[off]] = val
@@ -101,7 +115,21 @@ def parse_log(path):
             else:
                 out = f"MMIO {off:#06x}/{bits}"
             outputs.setdefault(out, []).append(val)
-    return reads, outputs
+            last = None
+    return reads, outputs, polls
+
+
+def read_spec(numbers):
+    """1,2,3,5 as 1-3,5."""
+    out, ns = [], sorted(numbers)
+    i = 0
+    while i < len(ns):
+        j = i
+        while j + 1 < len(ns) and ns[j + 1] == ns[j] + 1:
+            j += 1
+        out.append(f"{ns[i]}" if i == j else f"{ns[i]}-{ns[j]}")
+        i = j + 1
+    return ",".join(out)
 
 
 def is_prime(n):
@@ -215,18 +243,25 @@ class Runner:
         return status, log, d
 
 
-def enumerate_inputs(reads, per_read, only):
-    """(input, read number or None, baseline value) of the map."""
+def enumerate_inputs(reads, polls, per_read, only, in_polls):
+    """(input, reads, baseline value, baseline values) of the map: the
+    register's reads outside its polls, or with in_polls those in them;
+    reads is None for all of them, else as boardx.py's @."""
     rx = re.compile(only) if only else None
     for key in sorted(reads):
         if rx and not rx.search(key):
             continue
         vals = reads[key]
+        polled = polls.get(key, set())
+        ns = [n for n in range(1, len(vals) + 1) if (n in polled) == in_polls]
+        if not ns:
+            continue
         if per_read:
-            for n in range(1, min(per_read, len(vals)) + 1):
-                yield key, n, vals[n - 1], vals
+            for n in ns[:per_read]:
+                yield key, str(n), vals[n - 1], {vals[n - 1]}
         else:
-            yield key, None, vals[0], vals
+            spec = None if len(ns) == len(vals) else read_spec(ns)
+            yield key, spec, vals[ns[0] - 1], {vals[n - 1] for n in ns}
 
 
 def write_outputs(out_dir):
@@ -365,18 +400,24 @@ def main():
     ap.add_argument("--per-read", type=int, default=0,
                     help="each of a register's first N reads its own input")
     ap.add_argument("--only", help="the inputs matching this regex only")
+    ap.add_argument("--polls", action="store_true",
+                    help="change the reads in polls only, all others as captured "
+                    "(default: the other way round); out default map-BOARD-polls")
     ap.add_argument("--timeout", type=int, default=300, help="seconds per run")
     ap.add_argument("--kvm", action="store_true",
                     help="KVM instead of TCG with -icount: faster, runs do not repeat")
     ap.add_argument("--keep", action="store_true", help="keep each run's directory")
     ap.add_argument("--dry-run", action="store_true", help="list the inputs and stop")
     args = ap.parse_args()
+    args.out_given = args.out is not None
 
     args.trace = board_trace(args.traces, args.board)
     args.device = args.device or board_device(args.trace)
     args.bar_size = bar_size(args.trace)
     args.out = args.out or "map-" + re.sub(r"\.txt(\.gz)?$", "",
                                            args.board.strip(os.sep)).replace(os.sep, "-")
+    if args.polls and not args.out_given:
+        args.out += "-polls"
     args.kernel, args.initrd = guest(args)
     args.bios = firmware(args)
     print(f"pmap: {args.trace}, {args.device}, BAR0 {args.bar_size:#x}, "
@@ -399,27 +440,33 @@ def main():
         if status != "ok":
             sys.exit(f"pmap: baseline {i} {status}, see {d}/console.log")
     parsed = [parse_log(log) for _, log, _ in bases]
-    reads, base_out = parsed[0]
+    reads, base_out, polls = parsed[0][:3]
     noise = set()
-    for _, out in parsed[1:]:
+    for _, out, *_ in parsed[1:]:
         noise |= {o for o in set(base_out) | set(out)
                   if base_out.get(o) != out.get(o)}
     with open(os.path.join(args.out, "baseline.json"), "w") as f:
         json.dump({"noise": sorted(noise),
                    "outputs": {o: len(v) for o, v in base_out.items()},
-                   "inputs": {k: len(v) for k, v in reads.items()}}, f, indent=1)
+                   "inputs": {k: len(v) for k, v in reads.items()},
+                   "polls": {k: read_spec(v) for k, v in sorted(polls.items())}},
+                  f, indent=1)
     print(f"pmap: {len(reads)} registers read, {len(base_out)} written, "
-          f"{len(noise)} of them noise: {', '.join(sorted(noise)) or '-'}", flush=True)
+          f"{len(noise)} of them noise: {', '.join(sorted(noise)) or '-'}; "
+          f"{sum(len(v) for v in polls.values())} reads in polls of "
+          f"{len(polls)} registers, "
+          f"{'the only ones changed' if args.polls else 'left as captured'}",
+          flush=True)
 
     runs = []
-    for key, n, orig, vals in enumerate_inputs(reads, args.per_read, args.only):
-        avoid = set(vals) if n is None else {orig}
+    for key, n, orig, avoid in enumerate_inputs(reads, polls, args.per_read,
+                                                args.only, args.polls):
         for v in values(input_bits(key), avoid):
             runs.append((key, n, orig, v))
     print(f"pmap: {len(runs)} runs", flush=True)
     if args.dry_run:
         for key, n, orig, v in runs:
-            print(f"{key}{'@%d' % n if n else ''}\t{orig:x}\t{v:x}")
+            print(f"{key}{'@' + n if n else ''}\t{orig:x}\t{v:x}")
         return
 
     jsonl = os.path.join(args.out, "map.jsonl")
@@ -459,7 +506,7 @@ def main():
             ft.flush()
             count[0] += 1
             el = time.time() - t0
-            print(f"pmap: {count[0]}/{len(todo)} {key}{'@%d' % n if n else ''}={v:x} "
+            print(f"pmap: {count[0]}/{len(todo)} {key}{'@' + n if n else ''}={v:x} "
                   f"{status} {len(changed)} changed, "
                   f"eta {el / count[0] * (len(todo) - count[0]) / 60:.0f} min",
                   flush=True)

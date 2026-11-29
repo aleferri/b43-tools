@@ -2,11 +2,12 @@
 """b43-tools' boardd.py with an access log and reads overridden.
 
     boardx.py --socket S --trace MMIOTRACE --log FILE [--report FILE]
-              [--set INPUT=VAL[@N] ...]
+              [--set INPUT=VAL[@READS] ...]
 
 INPUT is a register as replay.py keys its reads: phy:IDX, radio:IDX, obj:IDX
 (the data port's index) or mmio8|16|32:OFF (any other BAR0 offset). @N
-overrides only its N-th read, from 1; without it every read.
+overrides only its N-th read, from 1, @N-M,K those reads; without it every
+read.
 """
 import argparse
 import os
@@ -40,7 +41,7 @@ class Logged(replay.Replay):
         key = input_key(off, bits, self.index)
         n = self.seen[key] = self.seen.get(key, 0) + 1
         for k, v, at in self.sets:
-            if k == key and at in (None, n):
+            if k == key and (at is None or n in at):
                 self.log.write(f"# set {key} read {n}: {val:#x} -> {v:#x}\n")
                 val = v
         self.log.write(f"R{bits} {off:04x} {val:x}\n")
@@ -51,11 +52,20 @@ class Logged(replay.Replay):
         super().write(off, val, bits)
 
 
+def parse_reads(spec):
+    """1-3,5 as {1, 2, 3, 5}."""
+    out = set()
+    for part in spec.split(","):
+        a, _, b = part.partition("-")
+        out.update(range(int(a), int(b or a) + 1))
+    return out
+
+
 def parse_set(s):
     key, rest = s.split("=", 1)
     val, _, at = rest.partition("@")
     kind, idx = key.split(":")
-    return f"{kind}:{int(idx, 0):#x}", int(val, 0), int(at) if at else None
+    return f"{kind}:{int(idx, 0):#x}", int(val, 0), parse_reads(at) if at else None
 
 
 def main():
