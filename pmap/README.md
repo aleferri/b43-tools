@@ -1,0 +1,79 @@
+# pmap — a perturbation map of a Broadcom driver
+
+`pmap.py` boots a guest that loads a driver (`wl`, or anything the initramfs
+loads) on b43-tools' board: QEMU's `bcm-board` device served by `boardx.py`,
+which replays a capture's reads. It changes one input at a time, one read of
+the board, to 4 other values, and records which of the driver's writes
+change.
+
+An input is a register as `replay.py` keys its reads: `phy:IDX`, `radio:IDX`,
+`obj:IDX` (the index on the data port) or `mmioBITS:OFF` (any other BAR0
+offset, the SROM's words among them). Its values are 4 distinct primes, so
+pairwise coprime, near 1/8, 3/8, 5/8 and 7/8 of its range, none of them its
+baseline value. An output is a register the driver writes: `PHY addr`,
+`RAD addr`, `SHM idx+half/bits`, `MMIO off/bits`; it changed when the
+sequence of values written to it differs from the baseline's.
+
+## What it needs
+
+- QEMU built with b43-tools' `qemu/` (branch `vchip`): `bcm-board`;
+- b43-tools, branch `vchip`, for `interpreter/` (`board.py`, `boardd.py`,
+  `replay.py`);
+- b43-next-traces;
+- Python 3, and for the guest's first build curl, dpkg-deb (or ar and tar),
+  zstd, cpio, make and gcc.
+
+## Running it
+
+```sh
+./pmap.py QEMU B43_TOOLS TRACES BOARD -j JOBS
+./pmap.py qemu-system-x86_64 ../b43-tools ../b43-next-traces bcm43142-rev1/hp-2230 -j 16
+```
+
+BOARD is a board's directory in TRACES, whose trace is its `mmio-attach`
+capture and whose PCI IDs are its `wl-revinfo.txt`'s (the chip's revision as
+the PCI one), or a trace itself; BAR0's size is the trace's first mapping's.
+The results go to `map-BOARD` (`--out`). The guest is built once by
+`build-guest.sh` from Ubuntu noble's packages (kernel 6.8.0-151,
+`broadcom-sta-dkms`, `busybox-static`) into `~/.cache/b43-pmap/guest`;
+`--kernel` and `--initrd` take another.
+
+`--bios DIR` is QEMU's `-L`, for a build without its firmware
+(`bios-256k.bin`, `linuxboot_dma.bin`, `kvmvapic.bin`); `--device` overrides
+the IDs. With `--per-read N` each of a register's first N
+reads is an input of its own (the RC calibration's code is read 4 times, the
+last is the second pass's), otherwise all of a register's reads change
+together. `--only REGEX` keeps the inputs it matches (`'^radio:'`,
+`'^mmio16:0x3[89ab]'`); `--dry-run` lists the runs and stops.
+
+A run is one boot, about 15 s under TCG and 480 MB; on the HP 2230's capture
+the baseline reads 663 registers, so 2652 runs, 45 minutes on 16 jobs. With
+`--per-read 8` there are about 8000. A second invocation with the same
+`--out` runs only what is not in `map.jsonl` yet.
+
+The runs are TCG with `-icount`, which repeat. What the guest kernel still
+randomizes, the DMA rings' addresses, differs between the `--baselines`
+(default 3), and those outputs are left out of every comparison: they are
+listed in `baseline.json`. `--kvm` is faster but runs do not repeat, so more
+outputs fall out as noise.
+
+## What it writes
+
+- `map.tsv`: one row per run: input, read (`all` or its number), baseline
+  value, value, status, how many outputs changed, the first 20 of them as
+  `OUTPUT base>run`, `@i` when the first difference is not the first write,
+  `n=a>b` when the number of writes changed;
+- `map.jsonl`: the same with every change;
+- `outputs.tsv`: each output, the inputs that change it and with which
+  values, the most changed first;
+- `baseline.json`: the noise, the outputs and the inputs with their counts.
+
+Status `ok` is a run whose guest got to its end; `timeout` (`--timeout`,
+default 300 s), `panic` and `nodone` are left out of `outputs.tsv`. A value
+that a poll never accepts can time a run out.
+
+## Limits
+
+The replay keys an MMIO register by its BAR0 offset, not by its backplane
+address: the same offset under two windows is one input. The SHM's index is
+the object window's whole word, selector included.

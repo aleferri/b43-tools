@@ -1,0 +1,444 @@
+#!/usr/bin/env python3
+"""A perturbation map of a Broadcom driver on b43-tools' board: every read
+the driver makes of the board, changed to 4 other values one at a time,
+against what it writes.
+
+The board is QEMU's bcm-board device served by boardx.py, which replays an
+mmiotrace's reads; the guest loads the driver and brings its interface up.
+Under TCG with -icount the runs repeat, but for what the guest kernel
+randomizes (DMA addresses): the outputs that differ between the baselines
+are noise and left out of every comparison.
+
+An input is a register as replay.py keys its reads: phy:IDX, radio:IDX,
+obj:IDX (the index on the data port) or mmioBITS:OFF (any other BAR0
+offset, the SROM's words among them). With --per-read N each of a
+register's first N reads is an input of its own, otherwise all its reads
+together. Its 4 values are distinct primes, hence pairwise coprime, near
+1/8, 3/8, 5/8 and 7/8 of the register's range, none its baseline value.
+
+An output is a register the driver writes: PHY addr, RAD addr, SHM addr
+(the object window's index), MMIO off/bits. It changed when the sequence
+of values written to it differs from the baseline's.
+
+    pmap.py QEMU B43_TOOLS TRACES BOARD [-j JOBS] [--per-read N] [--only REGEX]
+
+QEMU is the qemu-system-x86_64 with bcm-board, B43_TOOLS b43-tools on its
+branch vchip, TRACES b43-next-traces, BOARD a board's directory in it
+(bcm43142-rev1/hp-2230) or a trace. Of a board, the trace is its mmio-attach
+capture, the PCI IDs its wl-revinfo.txt's; of a trace, BAR0's size its first
+mapping's. The guest, unless --kernel and --initrd say otherwise, is
+build-guest.sh's, built once into ~/.cache/b43-pmap/guest.
+
+The results go to OUT (default map-BOARD): map.tsv, one row per run (input, read, baseline
+value, value, status, outputs changed) and map.jsonl with every change;
+outputs.tsv, for each output the inputs that change it. A second run with
+the same OUT goes on from where the first stopped.
+"""
+
+import argparse
+import concurrent.futures
+import gzip
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+DATA = {0x3FE: "phy", 0x3FA: "radio", 0x3F8: "radio", 0x3DA: "radio",
+        0x164: "obj", 0x166: "obj"}
+INDEX = {0x3FC: "phy", 0x3F6: "radio", 0x3D8: "radio", 0x160: "obj"}
+
+CMDLINE = ("console=ttyS0 panic=-1 loglevel=4 nokaslr page_alloc.shuffle=0 "
+           "randomize_kstack_offset=off WAIT=0")
+DONE = "== done"
+
+
+def parse_log(path):
+    """The reads (input key -> values in order) and the outputs (output key
+    -> values written in order) of a boardx.py log."""
+    reads, outputs = {}, {}
+    index = {}
+    pidx = ridx = oidx = 0
+    with open(path) as f:
+        for line in f:
+            if line[0] == "#":
+                continue
+            op, off, val = line.split()
+            bits, off, val = int(op[1:]), int(off, 16), int(val, 16)
+            if op[0] == "R":
+                kind = DATA.get(off)
+                key = (f"{kind}:{index.get(kind, 0):#x}" if kind
+                       else f"mmio{bits}:{off:#x}")
+                reads.setdefault(key, []).append(val)
+                continue
+            if off in INDEX:
+                index[INDEX[off]] = val
+            if off == 0x3FC and bits == 32:
+                out = f"PHY {val & 0xffff:#06x}"
+                val >>= 16
+            elif off == 0x3FC:
+                pidx = val
+                continue
+            elif off == 0x3FE:
+                out = f"PHY {pidx:#06x}"
+            elif off in (0x3F6, 0x3D8):
+                ridx = val
+                continue
+            elif off in (0x3FA, 0x3DA, 0x3F8):
+                out = f"RAD {ridx:#06x}"
+            elif off == 0x160:
+                oidx = val
+                continue
+            elif off in (0x164, 0x166):
+                out = f"SHM {oidx:#x}+{off - 0x164}/{bits}"
+            else:
+                out = f"MMIO {off:#06x}/{bits}"
+            outputs.setdefault(out, []).append(val)
+    return reads, outputs
+
+
+def is_prime(n):
+    if n < 2:
+        return False
+    if n % 2 == 0:
+        return n == 2
+    i = 3
+    while i * i <= n:
+        if n % i == 0:
+            return False
+        i += 2
+    return True
+
+
+def values(bits, avoid):
+    """4 distinct primes near (2k+1)/8 of the range, none in avoid."""
+    top = 1 << bits
+    out = []
+    for k in range(4):
+        n = (2 * k + 1) * top // 8
+        while not is_prime(n) or n in avoid or n in out:
+            n += 1
+        out.append(n)
+    return out
+
+
+def input_bits(key):
+    kind = key.split(":")[0]
+    return int(kind[4:]) if kind.startswith("mmio") else 16
+
+
+def diff(base, run, noise):
+    """The outputs whose sequences differ, each as (output, first index
+    that differs, base value there, run value there, base count, run
+    count)."""
+    changed = []
+    for out in sorted(set(base) | set(run)):
+        if out in noise:
+            continue
+        a, b = base.get(out, []), run.get(out, [])
+        if a == b:
+            continue
+        i = next((k for k in range(min(len(a), len(b))) if a[k] != b[k]),
+                 min(len(a), len(b)))
+        changed.append((out, i, a[i] if i < len(a) else None,
+                        b[i] if i < len(b) else None, len(a), len(b)))
+    return changed
+
+
+def fmt_change(c):
+    out, i, a, b, na, nb = c
+    v = lambda x: "-" if x is None else f"{x:x}"
+    s = f"{out} {v(a)}>{v(b)}"
+    if i:
+        s += f" @{i}"
+    if na != nb:
+        s += f" n={na}>{nb}"
+    return s
+
+
+class Runner:
+    def __init__(self, args):
+        self.args = args
+        self.qemu = shlex.split(args.qemu)
+        self.boardx = [sys.executable, os.path.join(HERE, "boardx.py")]
+        self.env = dict(os.environ)
+        interp = os.path.join(os.path.abspath(args.b43_tools), "interpreter")
+        self.env["PYTHONPATH"] = interp + os.pathsep + self.env.get("PYTHONPATH", "")
+        self.work = args.work or tempfile.mkdtemp(prefix="pmap-")
+        os.makedirs(self.work, exist_ok=True)
+
+    def run(self, name, sets=()):
+        """One boot: (status, log path, run dir)."""
+        d = os.path.join(self.work, name)
+        shutil.rmtree(d, ignore_errors=True)
+        os.makedirs(d)
+        sock, log = os.path.join(d, "s"), os.path.join(d, "access.log")
+        cmd = self.boardx + ["--socket", sock, "--trace", self.args.trace_txt,
+                             "--bar-size", f"{self.args.bar_size:#x}",
+                             "--log", log, "--report", os.path.join(d, "report.txt")]
+        for s in sets:
+            cmd += ["--set", s]
+        bd = subprocess.Popen(cmd, env=self.env, stdout=subprocess.DEVNULL,
+                              stderr=open(os.path.join(d, "boardx.err"), "w"))
+        for _ in range(200):
+            if os.path.exists(sock) or bd.poll() is not None:
+                break
+            time.sleep(0.05)
+        q = self.qemu + (["-L", self.args.bios] if self.args.bios else []) + [
+            "-M", "pc", "-m", "512", "-nographic", "-vga", "none", "-nic", "none",
+            "-no-reboot"]
+        q += ["-enable-kvm"] if self.args.kvm else ["-icount", "shift=0,sleep=off"]
+        q += ["-kernel", self.args.kernel, "-initrd", self.args.initrd,
+              "-append", CMDLINE,
+              "-device", f"bcm-board,socket={sock},bar-size={self.args.bar_size:#x},"
+              f"{self.args.device}"]
+        status = "ok"
+        with open(os.path.join(d, "console.log"), "w") as con:
+            try:
+                subprocess.run(q, stdout=con, stderr=subprocess.STDOUT,
+                               stdin=subprocess.DEVNULL, timeout=self.args.timeout)
+            except subprocess.TimeoutExpired:
+                status = "timeout"
+        try:
+            bd.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            bd.kill()
+        if status == "ok":
+            with open(os.path.join(d, "console.log"), errors="replace") as con:
+                text = con.read()
+            if DONE not in text:
+                status = "panic" if "Kernel panic" in text else "nodone"
+        return status, log, d
+
+
+def enumerate_inputs(reads, per_read, only):
+    """(input, read number or None, baseline value) of the map."""
+    rx = re.compile(only) if only else None
+    for key in sorted(reads):
+        if rx and not rx.search(key):
+            continue
+        vals = reads[key]
+        if per_read:
+            for n in range(1, min(per_read, len(vals)) + 1):
+                yield key, n, vals[n - 1], vals
+        else:
+            yield key, None, vals[0], vals
+
+
+def write_outputs(out_dir):
+    """outputs.tsv from map.jsonl: each output and the inputs that change
+    it."""
+    by_out = {}
+    with open(os.path.join(out_dir, "map.jsonl")) as f:
+        for line in f:
+            r = json.loads(line)
+            if r["status"] != "ok":
+                continue
+            inp = r["input"] + (f"@{r['read']}" if r["read"] else "")
+            for c in r["changed"]:
+                by_out.setdefault(c[0], {}).setdefault(inp, []).append(r["value"])
+    with open(os.path.join(out_dir, "outputs.tsv"), "w") as f:
+        f.write("output\tinputs\tchanged by (input: values)\n")
+        for out in sorted(by_out, key=lambda o: (-len(by_out[o]), o)):
+            ins = by_out[out]
+            f.write(f"{out}\t{len(ins)}\t" + "; ".join(
+                f"{i}: " + ",".join(f"{v:x}" for v in vs)
+                for i, vs in sorted(ins.items())) + "\n")
+
+
+def board_trace(traces, board):
+    """The trace of BOARD, a file or a board's directory under TRACES."""
+    path = board if os.path.exists(board) else os.path.join(traces, board)
+    if os.path.isfile(path):
+        return path
+    if not os.path.isdir(path):
+        sys.exit(f"pmap: no board or trace {board} in {traces}")
+    found = sorted(os.path.join(r, f)
+                   for r, _, fs in os.walk(os.path.join(path, "traces"))
+                   for f in fs if f.endswith((".txt", ".txt.gz"))
+                   and os.path.basename(r).startswith("mmio-attach"))
+    if len(found) != 1:
+        sys.exit(f"pmap: {path} has {len(found)} mmio-attach traces"
+                 + "".join(f"\n  {f}" for f in found) + "\nname one as BOARD")
+    return found[0]
+
+
+def board_device(trace):
+    """bcm-board's IDs from wl-revinfo.txt in the trace's board directory,
+    the PCI revision the chip's."""
+    d = os.path.dirname(trace)
+    while d and d != os.path.dirname(d):
+        f = os.path.join(d, "wl-revinfo.txt")
+        if os.path.exists(f):
+            info = dict(line.split()[:2] for line in open(f) if len(line.split()) >= 2)
+            return (f"device-id={info['deviceid']},subsys-vendor={info['boardvendor']},"
+                    f"subsys-id={info['boardid']},revision={info['chiprev']}")
+        d = os.path.dirname(d)
+    sys.exit(f"pmap: no wl-revinfo.txt above {trace}: give --device")
+
+
+def open_trace(path):
+    return gzip.open(path, "rt") if path.endswith(".gz") else open(path)
+
+
+def bar_size(trace):
+    """The size of the trace's first mapping."""
+    with open_trace(trace) as f:
+        for line in f:
+            if line.startswith("MAP "):
+                return int(line.split()[5], 16)
+    sys.exit(f"pmap: {trace} has no MAP line")
+
+
+def guest(args):
+    """The guest's kernel and initramfs: the options', else build-guest.sh's
+    in the cache."""
+    if args.kernel and args.initrd:
+        return args.kernel, args.initrd
+    cache = os.path.join(os.environ.get("XDG_CACHE_HOME",
+                                        os.path.expanduser("~/.cache")), "b43-pmap", "guest")
+    k, i = os.path.join(cache, "vmlinuz"), os.path.join(cache, "initrd.gz")
+    if not (os.path.exists(k) and os.path.exists(i)):
+        print(f"pmap: building the guest into {cache}", flush=True)
+        if subprocess.run([os.path.join(HERE, "build-guest.sh"), cache]).returncode:
+            sys.exit("pmap: build-guest.sh failed; --kernel and --initrd take a guest")
+    return args.kernel or k, args.initrd or i
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("qemu", metavar="QEMU",
+                    help="QEMU with bcm-board, a command line (split as a shell does)")
+    ap.add_argument("b43_tools", metavar="B43_TOOLS", help="b43-tools, branch vchip")
+    ap.add_argument("traces", metavar="TRACES", help="b43-next-traces")
+    ap.add_argument("board", metavar="BOARD",
+                    help="a board's directory in TRACES, or a trace")
+    ap.add_argument("-j", "--jobs", type=int, default=os.cpu_count())
+    ap.add_argument("--bios", help="QEMU's -L, if its build has no firmware")
+    ap.add_argument("--kernel", help="the guest's kernel (default: build-guest.sh's)")
+    ap.add_argument("--initrd", help="the guest's initramfs (default: build-guest.sh's)")
+    ap.add_argument("--device", help="bcm-board's IDs (default: wl-revinfo.txt's)")
+    ap.add_argument("--out", help="default: map-BOARD")
+    ap.add_argument("--work", help="the runs' directories (default: a temporary one)")
+    ap.add_argument("--baselines", type=int, default=3)
+    ap.add_argument("--per-read", type=int, default=0,
+                    help="each of a register's first N reads its own input")
+    ap.add_argument("--only", help="the inputs matching this regex only")
+    ap.add_argument("--timeout", type=int, default=300, help="seconds per run")
+    ap.add_argument("--kvm", action="store_true",
+                    help="KVM instead of TCG with -icount: faster, runs do not repeat")
+    ap.add_argument("--keep", action="store_true", help="keep each run's directory")
+    ap.add_argument("--dry-run", action="store_true", help="list the inputs and stop")
+    args = ap.parse_args()
+
+    if not os.path.exists(os.path.join(args.b43_tools, "interpreter", "boardd.py")):
+        sys.exit(f"pmap: no interpreter/boardd.py in {args.b43_tools}: branch vchip?")
+    args.trace = board_trace(args.traces, args.board)
+    args.device = args.device or board_device(args.trace)
+    args.bar_size = bar_size(args.trace)
+    args.out = args.out or "map-" + re.sub(r"\.txt(\.gz)?$", "",
+                                           args.board.strip(os.sep)).replace(os.sep, "-")
+    args.kernel, args.initrd = guest(args)
+    print(f"pmap: {args.trace}, {args.device}, BAR0 {args.bar_size:#x}, "
+          f"out {args.out}", flush=True)
+
+    os.makedirs(args.out, exist_ok=True)
+    runner = Runner(args)
+    if args.trace.endswith(".gz"):
+        args.trace_txt = os.path.join(runner.work, "trace.txt")
+        if not os.path.exists(args.trace_txt):
+            with gzip.open(args.trace) as src, open(args.trace_txt, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+    else:
+        args.trace_txt = os.path.abspath(args.trace)
+
+    # The baselines, in parallel: the reference and the noise
+    with concurrent.futures.ThreadPoolExecutor(args.jobs) as ex:
+        bases = list(ex.map(lambda i: runner.run(f"base{i}"), range(args.baselines)))
+    for i, (status, log, d) in enumerate(bases):
+        if status != "ok":
+            sys.exit(f"pmap: baseline {i} {status}, see {d}/console.log")
+    parsed = [parse_log(log) for _, log, _ in bases]
+    reads, base_out = parsed[0]
+    noise = set()
+    for _, out in parsed[1:]:
+        noise |= {o for o in set(base_out) | set(out)
+                  if base_out.get(o) != out.get(o)}
+    with open(os.path.join(args.out, "baseline.json"), "w") as f:
+        json.dump({"noise": sorted(noise),
+                   "outputs": {o: len(v) for o, v in base_out.items()},
+                   "inputs": {k: len(v) for k, v in reads.items()}}, f, indent=1)
+    print(f"pmap: {len(reads)} registers read, {len(base_out)} written, "
+          f"{len(noise)} of them noise: {', '.join(sorted(noise)) or '-'}", flush=True)
+
+    runs = []
+    for key, n, orig, vals in enumerate_inputs(reads, args.per_read, args.only):
+        avoid = set(vals) if n is None else {orig}
+        for v in values(input_bits(key), avoid):
+            runs.append((key, n, orig, v))
+    print(f"pmap: {len(runs)} runs", flush=True)
+    if args.dry_run:
+        for key, n, orig, v in runs:
+            print(f"{key}{'@%d' % n if n else ''}\t{orig:x}\t{v:x}")
+        return
+
+    jsonl = os.path.join(args.out, "map.jsonl")
+    tsv = os.path.join(args.out, "map.tsv")
+    done = set()
+    if os.path.exists(jsonl):
+        with open(jsonl) as f:
+            for line in f:
+                r = json.loads(line)
+                done.add((r["input"], r["read"], r["value"]))
+    todo = [r for r in runs if (r[0], r[1], r[3]) not in done]
+    new_tsv = not os.path.exists(tsv)
+    fj, ft = open(jsonl, "a"), open(tsv, "a")
+    if new_tsv:
+        ft.write("input\tread\tbaseline\tvalue\tstatus\tchanged\toutputs\n")
+    lock = threading.Lock()
+    t0, count = time.time(), [0]
+
+    def one(item):
+        i, (key, n, orig, v) = item
+        status, log, d = runner.run(f"r{i}", [f"{key}={v:#x}" + (f"@{n}" if n else "")])
+        changed = []
+        if status == "ok":
+            changed = diff(base_out, parse_log(log)[1], noise)
+        if not args.keep:
+            shutil.rmtree(d, ignore_errors=True)
+        with lock:
+            fj.write(json.dumps({"input": key, "read": n, "baseline": orig,
+                                 "value": v, "status": status,
+                                 "changed": changed}) + "\n")
+            fj.flush()
+            shown = "; ".join(fmt_change(c) for c in changed[:20])
+            if len(changed) > 20:
+                shown += f"; ... {len(changed) - 20} more"
+            ft.write(f"{key}\t{n or 'all'}\t{orig:x}\t{v:x}\t{status}\t"
+                     f"{len(changed)}\t{shown}\n")
+            ft.flush()
+            count[0] += 1
+            el = time.time() - t0
+            print(f"pmap: {count[0]}/{len(todo)} {key}{'@%d' % n if n else ''}={v:x} "
+                  f"{status} {len(changed)} changed, "
+                  f"eta {el / count[0] * (len(todo) - count[0]) / 60:.0f} min",
+                  flush=True)
+
+    with concurrent.futures.ThreadPoolExecutor(args.jobs) as ex:
+        list(ex.map(one, enumerate(todo)))
+    fj.close()
+    ft.close()
+    write_outputs(args.out)
+    print(f"pmap: done, {args.out}/map.tsv and outputs.tsv")
+
+
+if __name__ == "__main__":
+    main()
