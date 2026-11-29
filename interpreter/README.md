@@ -375,6 +375,13 @@ memory the ucode writes (UCODEREV/PATCH/...); `extcond_scan.py` lists, named via
     ./ucode_init.py d11ucode42.bin --out ucode.shm
     ./extcond_scan.py d11ucode42.bin
 
+`hwscan.py` lists the hardware a blob waits on (a conditional jump a few
+instructions back, on an SPR or on a condition), every condition it tests,
+and what of the virtual chip answers each: a bus or handshake of the profile,
+the module that names the register, or nothing.
+
+    ./hwscan.py fw/b43/ucode42.fw
+
 `cosim.py` runs the real ucode against a host MMIO trace, sharing one state so
 the microcode reads what the host wrote and writes back, then snapshots the
 complete D11 state (shared memory, scratch, RCMTA, template RAM, the MMIO/IHR
