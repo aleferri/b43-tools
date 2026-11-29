@@ -9,8 +9,11 @@ change.
 An input is a register as `replay.py` keys its reads: `phy:IDX`, `radio:IDX`,
 `obj:IDX` (the index on the data port) or `mmioBITS:OFF` (any other BAR0
 offset, the SROM's words among them). Its values are 4 distinct primes, so
-pairwise coprime, near 1/8, 3/8, 5/8 and 7/8 of its range, none of them its
-baseline value. An output is a register the driver writes: `PHY addr`,
+pairwise coprime, none of them its baseline value: the two nearest it at the
+same distance on either side, one from 5/2 of it and one below 2/5 of it, so
+37, 43, 101 and 13 for a register that reads 40.
+
+An output is a register the driver writes: `PHY addr`,
 `RAD addr`, `SHM idx+half/bits`, `MMIO off/bits`; it changed when the
 sequence of values written to it differs from the baseline's.
 
@@ -59,6 +62,12 @@ other.
 `--from N` and `--to M` keep the baseline's reads from its N-th or up to its
 M-th, numbered over all registers as in `reads.tsv`: the fourth read of the
 RC calibration's code alone, say, is `--from 2627 --to 2627` on the HP 2230.
+
+Where the register's range has no room for one of the values, and for every
+input with `--spread`, they are near 1/8, 3/8, 5/8 and 7/8 of the range. A
+register whose reads change all together has its values around its first
+read's; one read with values that differ, as the RC calibration's code (0,
+0x700, 0x700, 0x708), wants `--per-read`, which takes each read's.
 
 A run is one boot, about 15 s under TCG and 480 MB; on the HP 2230's capture
 the baseline reads 663 registers, so 2580 runs out of their polls, 45

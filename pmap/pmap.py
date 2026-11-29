@@ -13,8 +13,12 @@ An input is a register as replay.py keys its reads: phy:IDX, radio:IDX,
 obj:IDX (the index on the data port) or mmioBITS:OFF (any other BAR0
 offset, the SROM's words among them). With --per-read N each of a
 register's first N reads is an input of its own, otherwise all its reads
-together. Its 4 values are distinct primes, hence pairwise coprime, near
-1/8, 3/8, 5/8 and 7/8 of the register's range, none its baseline value.
+together.
+
+Its 4 values are distinct primes, hence pairwise coprime, none its baseline
+value: the two nearest it at the same distance on either side, one from 5/2
+of it and one below 2/5 of it (for 40: 37, 43, 101, 13); with --spread, near
+1/8, 3/8, 5/8 and 7/8 of the register's range.
 
 A read in a poll, a register read twice or more in a row with nothing else
 in between, is served as captured: what a poll that never ends does is a
@@ -150,13 +154,47 @@ def is_prime(n):
     return True
 
 
-def values(bits, avoid):
-    """4 distinct primes near (2k+1)/8 of the range, none in avoid."""
+def values(bits, orig, avoid, spread=False):
+    """4 distinct primes, hence pairwise coprime, none of them orig or in
+    avoid: the two nearest orig at the same distance on either side, else
+    the two nearest it; the next one from 5/2 of it, and 16 past it; the
+    one before 2/5 of it. Those the range does not have, and all 4 with
+    spread, near 1/8, 3/8, 5/8 and 7/8 of the range."""
     top = 1 << bits
     out = []
+
+    def ok(n):
+        return 2 <= n < top and n != orig and n not in avoid and n not in out \
+            and is_prime(n)
+
+    if not spread:
+        for d in range(1, top):
+            if orig - d < 2 or orig + d >= top:
+                break
+            if ok(orig - d) and ok(orig + d):
+                out += [orig - d, orig + d]
+                break
+        d = 1
+        while len(out) < 2 and (orig - d >= 2 or orig + d < top):
+            for n in (orig - d, orig + d):
+                if len(out) < 2 and ok(n):
+                    out.append(n)
+            d += 1
+        n = max(orig * 5 // 2, orig + 16)
+        while n < top and not ok(n):
+            n += 1
+        if n < top:
+            out.append(n)
+        n = orig * 2 // 5
+        while n >= 2 and not ok(n):
+            n -= 1
+        if n >= 2:
+            out.append(n)
     for k in range(4):
+        if len(out) == 4:
+            break
         n = (2 * k + 1) * top // 8
-        while not is_prime(n) or n in avoid or n in out:
+        while not ok(n):
             n += 1
         out.append(n)
     return out
@@ -412,6 +450,9 @@ def main():
                     "(reads.tsv numbers them)")
     ap.add_argument("--to", dest="last", type=int, metavar="M",
                     help="change only the baseline's reads up to its M-th")
+    ap.add_argument("--spread", action="store_true",
+                    help="values spread over the register's range, not around "
+                    "its baseline value")
     ap.add_argument("--polls", action="store_true",
                     help="change the reads in polls only, all others as captured "
                     "(default: the other way round); out default map-BOARD-polls")
@@ -488,7 +529,7 @@ def main():
     runs = []
     for key, n, orig, avoid in enumerate_inputs(reads, polls, args.per_read,
                                                 args.only, args.polls, window):
-        for v in values(input_bits(key), avoid):
+        for v in values(input_bits(key), orig, avoid, args.spread):
             runs.append((key, n, orig, v))
     print(f"pmap: {len(runs)} runs", flush=True)
     if args.dry_run:
