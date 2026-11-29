@@ -39,9 +39,12 @@ The results go to `map-BOARD` (`--out`). The guest is built once by
 `broadcom-sta-dkms`, `busybox-static`) into `~/.cache/b43-pmap/guest`;
 `--kernel` and `--initrd` take another.
 
-`--bios DIR` is QEMU's `-L`, for a build without its firmware
-(`bios-256k.bin`, `linuxboot_dma.bin`, `kvmvapic.bin`); `--device` overrides
-the IDs. With `--per-read N` each of a register's first N
+QEMU's firmware (`bios-256k.bin`, `linuxboot_dma.bin`, `kvmvapic.bin`), for
+a build without its own, is the system's where it has it
+(`/usr/share/seabios`, `/usr/share/qemu`), the rest fetched once by
+`fetch-firmware.sh` from Ubuntu noble's `seabios` and `qemu-system-data`
+into `~/.cache/b43-pmap/firmware`; `--bios DIR` takes another. `--device`
+overrides the IDs. With `--per-read N` each of a register's first N
 reads is an input of its own (the RC calibration's code is read 4 times, the
 last is the second pass's), otherwise all of a register's reads change
 together. `--only REGEX` keeps the inputs it matches (`'^radio:'`,

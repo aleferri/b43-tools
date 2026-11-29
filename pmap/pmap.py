@@ -294,13 +294,47 @@ def bar_size(trace):
     sys.exit(f"pmap: {trace} has no MAP line")
 
 
+FIRMWARE = ("bios-256k.bin", "linuxboot_dma.bin", "kvmvapic.bin")
+FIRMWARE_DIRS = ("/usr/share/seabios", "/usr/share/qemu", "/usr/share/qemu-kvm",
+                 "/usr/local/share/qemu")
+
+
+def cache_dir(name):
+    return os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")),
+                        "b43-pmap", name)
+
+
+def firmware(args):
+    """QEMU's -L: the option's, else a directory in the cache with the
+    system's firmware where it has it and fetch-firmware.sh's otherwise."""
+    if args.bios:
+        return args.bios
+    d = cache_dir("firmware")
+    os.makedirs(d, exist_ok=True)
+    missing = []
+    for f in FIRMWARE:
+        dst = os.path.join(d, f)
+        if os.path.exists(dst):
+            continue
+        src = next((os.path.join(s, f) for s in FIRMWARE_DIRS
+                    if os.path.exists(os.path.join(s, f))), None)
+        if src:
+            os.symlink(src, dst)
+        else:
+            missing.append(f)
+    if missing:
+        print(f"pmap: fetching {', '.join(missing)} into {d}", flush=True)
+        if subprocess.run([os.path.join(HERE, "fetch-firmware.sh"), d] + missing).returncode:
+            sys.exit("pmap: fetch-firmware.sh failed; --bios takes QEMU's firmware directory")
+    return d
+
+
 def guest(args):
     """The guest's kernel and initramfs: the options', else build-guest.sh's
     in the cache."""
     if args.kernel and args.initrd:
         return args.kernel, args.initrd
-    cache = os.path.join(os.environ.get("XDG_CACHE_HOME",
-                                        os.path.expanduser("~/.cache")), "b43-pmap", "guest")
+    cache = cache_dir("guest")
     k, i = os.path.join(cache, "vmlinuz"), os.path.join(cache, "initrd.gz")
     if not (os.path.exists(k) and os.path.exists(i)):
         print(f"pmap: building the guest into {cache}", flush=True)
@@ -318,7 +352,8 @@ def main():
     ap.add_argument("board", metavar="BOARD",
                     help="a board's directory in TRACES, or a trace")
     ap.add_argument("-j", "--jobs", type=int, default=os.cpu_count())
-    ap.add_argument("--bios", help="QEMU's -L, if its build has no firmware")
+    ap.add_argument("--bios", help="QEMU's -L (default: the system's firmware, "
+                    "else fetch-firmware.sh's in ~/.cache/b43-pmap/firmware)")
     ap.add_argument("--kernel", help="the guest's kernel (default: build-guest.sh's)")
     ap.add_argument("--initrd", help="the guest's initramfs (default: build-guest.sh's)")
     ap.add_argument("--device", help="bcm-board's IDs (default: wl-revinfo.txt's)")
@@ -341,6 +376,7 @@ def main():
     args.out = args.out or "map-" + re.sub(r"\.txt(\.gz)?$", "",
                                            args.board.strip(os.sep)).replace(os.sep, "-")
     args.kernel, args.initrd = guest(args)
+    args.bios = firmware(args)
     print(f"pmap: {args.trace}, {args.device}, BAR0 {args.bar_size:#x}, "
           f"out {args.out}", flush=True)
 
