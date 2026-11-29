@@ -316,6 +316,8 @@ def firmware(args):
         dst = os.path.join(d, f)
         if os.path.exists(dst):
             continue
+        if os.path.islink(dst):
+            os.unlink(dst)
         src = next((os.path.join(s, f) for s in FIRMWARE_DIRS
                     if os.path.exists(os.path.join(s, f))), None)
         if src:

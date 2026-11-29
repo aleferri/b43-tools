@@ -39,6 +39,7 @@ fetch qemu-system-data
 for f in "$@"; do
 	src=$(find root -name "$f" -type f | head -1)
 	[ -n "$src" ] || { echo "fetch-firmware: no $f" >&2; exit 1; }
+	rm -f "$OUT/$f"
 	cp "$src" "$OUT/$f"
 done
 echo "fetch-firmware: $OUT"
