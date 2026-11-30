@@ -48,13 +48,25 @@ from MPDU offset 0x1E3 - 12 on stays as received. Where exactly it stops under
 a short length was not measured; with 0x1E3 0 the early frames were decrypted
 on (the PN overwritten), so 0 is taken as no limit. "start" (the pad counted when FIFOCTL1 bit 5 was set
 before the start), "always" and "never" are the older choices.
-Not modelled: the MIC check's outcome (no RX status bit for it has been seen),
-TKIP and WEP, the transmit side (WEP_CTL 0x0040 / 0x0010, 0x1F0-0x1F4)."""
+TX: after the read of the frame being sent (BMC read with TXE40_SENDING), a
+WEP_CTL write of 0x0115 (TX mode bit 4, start bit 8, AES) starts the engine
+for that frame: on the chip SPR 0x262 then reads 8 (4 without it), the TXE's
+own frame length (SPR 0x211) reads the MPDU + 8 (the MIC) + 4, and the frame
+goes out CCMP-encrypted with its MIC (the open ucode, 2026-11-30: 1482-byte
+ciphertext frames for 1474-byte plaintext ones, the receiver decrypting
+them). The RX-style start 0x0155 (slot 4 in bits 4-7) at the same place
+engaged the engine too but the frames came out undecodable, with TX
+underflows. Here the start is recorded, WEP_CTL reads back without bit 8
+(0x0015, as 784.2's sends read on the chip) and 0x262 is set to 8; the
+frame's bytes are not modelled. Not modelled: the MIC check's outcome (no RX
+status bit for it has been seen), TKIP and WEP."""
 import os
 
 SPR_WEP_CTL, SPR_CRYPT_PROG, SPR_CRYPT_OFF, SPR_CRYPT_LEN = 0x1E0, 0x1E1, 0x1E2, 0x1E3
 WEP_START, WEP_DONE, WEP_FAULT, WEP_ARMED = 0x0110, 0x0080, 0x8000, 0x0100
 ALG_AES = 5
+TX_START = 0x0115                   # TX mode bit 4, start bit 8, AES
+SPR_TX_PROG, TX_PROG_STARTED = 0x262, 0x0008
 PROG_START, PROG_END = 0x0003, 0x0A0B
 FIFOCTL1_PAD = 0x0020
 
@@ -92,6 +104,7 @@ class CryptoEngine:
         self.offsets = []           # the last two SPR 0x1E2 writes
         self.fault = False          # bit 15, latched
         self.active = None          # (key, header length, CCMP header place, pad counted, 0x1E3) of a started frame
+        self.tx_started = False     # the TX start for the frame being sent (see the module docstring)
         self.log = []               # (clock, event)
 
     # ---- the ucode's writes ----
@@ -106,6 +119,13 @@ class CryptoEngine:
         elif n == SPR_CRYPT_OFF:
             self.offsets = (self.offsets + [new & 0xFFFF])[-2:]
         elif n == SPR_WEP_CTL:
+            txe = getattr(c, "txe", None)
+            if (new & 0x01FF) == TX_START and getattr(txe, "frame_read", False):
+                self.tx_started = True
+                c.m.spr[SPR_TX_PROG] = TX_PROG_STARTED
+                c.m.spr[SPR_WEP_CTL] = new & ~WEP_ARMED
+                self.log.append((c.clock, "TX start for the frame being sent"))
+                return
             if new in (0x0075, 0x0000) and old == 0x0075:
                 self.active = None
             if new & WEP_START == WEP_START and new & 0x000F == ALG_AES:
