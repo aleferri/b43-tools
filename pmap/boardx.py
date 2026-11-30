@@ -8,6 +8,9 @@ INPUT is a register as replay.py keys its reads: phy:IDX, radio:IDX, obj:IDX
 (the data port's index) or mmio8|16|32:OFF (any other BAR0 offset). @N
 overrides only its N-th read, from 1, @N-M,K those reads; without it every
 read.
+
+A SROM the capture reads whole, found by its CRC, keeps a valid CRC: a set
+of one of its words changes the CRC in its last word as well.
 """
 import argparse
 import os
@@ -20,6 +23,38 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(
 import board
 import boardd
 import replay
+
+# The SROM's words by its revision
+SROM_WORDS = {64: (1, 2, 3), 220: (4, 5, 8, 9), 230: (10,), 234: (11,)}
+
+
+def srom_crc(words):
+    """The SROM's CRC-8 (polynomial 0xab, reflected) of words, the last one's
+    revision byte included."""
+    crc = 0xff
+    data = [b for w in words[:-1] for b in (w & 0xff, w >> 8)] + [words[-1] & 0xff]
+    for b in data:
+        crc ^= b
+        for _ in range(8):
+            crc = crc >> 1 ^ (0xab if crc & 1 else 0)
+    return crc ^ 0xff
+
+
+def find_srom(queues):
+    """The BAR0 offset and the words of the SROM the capture reads, the first
+    16-bit offset from which as many words as the revision's end in their
+    CRC; None if there is none."""
+    first = {off: q[0] for (bits, off, idx), q in queues.items()
+             if bits == 16 and idx is None}
+    for base in sorted(first):
+        for n, revs in SROM_WORDS.items():
+            offs = [base + 2 * i for i in range(n)]
+            if not all(o in first for o in offs):
+                continue
+            words = [first[o] for o in offs]
+            if words[-1] & 0xff in revs and srom_crc(words) == words[-1] >> 8:
+                return base, words
+    return None
 
 
 def input_key(off, bits, index):
@@ -35,11 +70,32 @@ class Logged(replay.Replay):
         self.log = log
         self.sets = sets
         self.seen = {}
+        self.srom_last = self.srom_crc_sets(sets)
+
+    def srom_crc_sets(self, sets):
+        """(input key, value) of the SROM's last word with the CRC its words
+        have once sets change their first read, None if they change none."""
+        found = find_srom(self.queues)
+        if not found:
+            return None
+        base, words = found
+        new = list(words)
+        for k, v, at in sets:
+            for i in range(len(words) - 1):
+                if k == f"mmio16:{base + 2 * i:#x}" and (at is None or 1 in at):
+                    new[i] = v
+        if new == words:
+            return None
+        last = (words[-1] & 0xff) | srom_crc(new) << 8
+        return f"mmio16:{base + 2 * (len(words) - 1):#x}", last
 
     def read(self, off, bits):
         val = super().read(off, bits)
         key = input_key(off, bits, self.index)
         n = self.seen[key] = self.seen.get(key, 0) + 1
+        if self.srom_last and key == self.srom_last[0]:
+            self.log.write(f"# srom crc {key} read {n}: {val:#x} -> {self.srom_last[1]:#x}\n")
+            val = self.srom_last[1]
         for k, v, at in self.sets:
             if k == key and (at is None or n in at):
                 self.log.write(f"# set {key} read {n}: {val:#x} -> {v:#x}\n")

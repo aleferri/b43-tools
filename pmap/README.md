@@ -8,7 +8,9 @@ change.
 
 An input is a register as `replay.py` keys its reads: `phy:IDX`, `radio:IDX`,
 `obj:IDX` (the index on the data port) or `mmioBITS:OFF` (any other BAR0
-offset, the SROM's words among them). Its values are 4 distinct primes, so
+offset, the SROM's words among them: `boardx.py` finds the SROM in the
+capture by its CRC and serves the CRC a changed word makes in its last word,
+so the driver does not reject it). Its values are 4 distinct primes, so
 pairwise coprime, none of them its baseline value: the two nearest it at the
 same distance on either side, one from 5/2 of it and one below 2/5 of it, so
 37, 43, 101 and 13 for a register that reads 40.
