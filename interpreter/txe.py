@@ -382,6 +382,7 @@ class TxEngine40(TxEngine):
         self.marked = [set() for _ in range(FIFOS)]  # in-flight MPDUs a response acknowledged
         self.acked = 0              # the MPDUs the last block ack update acknowledged, a bitmap
         self.tried = 0              # the MPDUs in flight at the last consume
+        self.frame_read = False     # a read of the frame being sent (TXE40_SENDING) issued, not yet sent
 
     def publish(self):
         spr = self.chip.m.spr
@@ -447,6 +448,7 @@ class TxEngine40(TxEngine):
             return
         if n != SPR_TXE40_CMD or not value & TXE40_GO:
             return
+        self.frame_read = bool(value & TXE40_SENDING)
         q = self.fifos[self.cur] if self.cur is not None and self.cur < FIFOS else []
         if not q:
             return
