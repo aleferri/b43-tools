@@ -216,6 +216,13 @@ CRYPTO40 = Crypto(key=KeyPort(ctl=0x1E4, data=0x1E5), rx_mode=(0x01F0, 0x0150))
 # 0x02BC/0x02CC, ucode11 0x023D; ucode42 waits on it too). Answered at once.
 ADDR_CMD = SprSelfClear(spr=0x1F0, bits=0x0004)
 
+# SPR 0x01D bit 0: a lookup of the address the ucode puts in SPR
+# 0x01F..0x021; it waits for the bit to clear, then reads bit 1 as a match
+# and bits 2..7 as its index (ucode24_lcn 0x0D36 and 0x0838, ucode33_lcn40
+# 832.127 0x0DA2 and 0x0899, 986.137 0x0DA1). Answered at once, without a
+# match: a model.
+ADDR_LOOKUP = SprSelfClear(spr=0x01D, bits=0x0001)
+
 # Up to corerev 30: TX_COUNT bytes of template RAM to the serializer.
 TX_TEMPLATE = SprTrigger(spr=0x0B4, bits=0x0826)
 # From corerev 40: 0x8001 for a queued frame, 0x8000 for the beacon.
@@ -233,8 +240,8 @@ _PROFILES = (
                     handshakes=(RXE_SUSPEND, CORECTL, CRYPT_GO, ADDR_CMD), tx_go=TX_TEMPLATE,
                     read_from=(16, 22), crypto=CRYPTO, four_wire=FOUR_WIRE)),
     ((24, 39), Core(corerev=24, isa=psm15, buses=(PHY_D11, RADIO),
-                    handshakes=(RXE_SUSPEND, CORECTL, CRYPT_GO, ADDR_CMD), tx_go=TX_TEMPLATE,
-                    read_from=(24, 26, 29, 30), crypto=CRYPTO)),
+                    handshakes=(RXE_SUSPEND, CORECTL, CRYPT_GO, ADDR_CMD, ADDR_LOOKUP),
+                    tx_go=TX_TEMPLATE, read_from=(24, 26, 29, 30, 33), crypto=CRYPTO)),
     ((40, None), Core(corerev=42, isa=psm15, buses=(PHY_GO, RADIO, TEMPLATE40),
                       handshakes=(CORECTL, ADDR_CMD), tx_go=TX_SERIAL,
                       read_from=(40, 42, 49), crypto=CRYPTO40,

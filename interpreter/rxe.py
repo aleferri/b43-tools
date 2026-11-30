@@ -300,7 +300,7 @@ FRAMELEN_SHORT = {30: 2}        # corerev: bytes SPR_RXE_FRAMELEN never counts
 STATUS_COPIED, STATUS_PLCP, STATUS_DATA = 0x4000, 0x1000, 0x2000
 ENCODING_OFDM = 0x2000
 PLCP_LEN = 6
-PHYTYPE_HT, PHYTYPE_AC = 0x7, 0xB   # PHY register 0 bits 8..11, b43.h's B43_PHYTYPE_*
+PHYTYPE_HT, PHYTYPE_LCN40, PHYTYPE_AC = 0x7, 0xA, 0xB   # PHY register 0 bits 8..11, b43.h's B43_PHYTYPE_*
 FIFO_BYTES_PER_US = 400       # the push's copy to the FIFO, a model
 COPY_LAG_US = 2                 # bytes reach shared memory this long after the PHY, a model
 
@@ -616,11 +616,13 @@ class RxEngine:
             self.chip.m.spr[n] = v & 0xFFFF
 
     def copy_lead(self):
-        """Whether the frame starts one word into the copy: with the HT and
-        the AC PHY the ucode reads the PLCP at SPR_RXE_COPY_OFFSET + 1 (its
-        off1: corerev 26 0x5F5, 29 0x5FD, 40/42 0x78D), with the N PHY at
-        SPR_RXE_COPY_OFFSET (corerev 16..25, 30: 0x70C on corerev 30)."""
-        return (self.chip.phy.read(0) >> 8) & 0xF in (PHYTYPE_HT, PHYTYPE_AC)
+        """Whether the frame starts one word into the copy: with the HT, the
+        LCN40 and the AC PHY the ucode reads the PLCP at SPR_RXE_COPY_OFFSET
+        + 1 (its off1: corerev 26 0x5F5, 29 0x5FD, 33 0x5D5, 40/42 0x78D),
+        with the N and the LCN PHY at SPR_RXE_COPY_OFFSET (corerev 16..25,
+        30: 0x70C on corerev 30, 0x7AC on corerev 24)."""
+        return (self.chip.phy.read(0) >> 8) & 0xF in (PHYTYPE_HT, PHYTYPE_LCN40,
+                                                      PHYTYPE_AC)
 
     def arrived(self, clock, f=None):
         """The bytes of the frame (or `f`, the last started) the PHY has

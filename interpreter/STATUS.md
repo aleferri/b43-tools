@@ -74,6 +74,20 @@ The same on the D6220 driver:
     ucode42             42       arch15 8      5976   0        ac1initvals42     yes   3 of 3
     ucode49             49       arch15 8      5968   0        ac9initvals49     yes   3 of 3
 
+The LCN and LCN40 ucode of the HP 2230's and Compaq CQ57's wl, rebuilt from
+bus captures of the stock `up` (b43-next-trace-tools' `fw-from-capture`):
+
+    ucode               corerev  wl     UCODEREV  instr  vs dasm  boot  beacons  rxframe
+    ucode24_lcn         24       6.30   832.110   4981   0        yes   3 of 3   pushed
+    ucode33_lcn40       33       6.30   832.127   5333   0        yes   3 of 3   pushed
+    ucode33_lcn40       33       7.14   986.137   5321   0        yes   3 of 3   pushed
+
+On the LCN40 the frame starts a word into the copy, as on the HT and AC
+(rxe.py's copy_lead()), and 986.137 waits on the address lookup of SPR
+0x01D (core.py's ADDR_LOOKUP). 832.127 replaces the high byte of PHY RX
+status 1 in the RX header with (3 * (PHY 0x66E - PHY 0x66F)) >> 5; 986.137
+copies the status words as the PHY gives them.
+
 OpenFWWF: 0 mismatches against `b43-dasm` on 1190 instructions; boots to its
 idle `nap`; `condfuzz.py` finds COND_RX_COMPLETE as the condition that
 reaches `rx_complete`.
