@@ -95,7 +95,9 @@ outputs fall out as noise.
   value, value, status, how many outputs changed, the first 20 of them as
   `OUTPUT base>run`, `@i` when the first difference is not the first write,
   `n=a>b` when the number of writes changed;
-- `map.jsonl`: the same with every change;
+- `map.jsonl`: the same with every change, as its first differing value,
+  and with `--diffs N` its first N as `[index, base, run]`, so a table
+  written whole shows each entry the input moves;
 - `outputs.tsv`: each output, the inputs that change it and with which
   values, the most changed first;
 - `reads.tsv`: the baseline's reads in order: number, input, its read,

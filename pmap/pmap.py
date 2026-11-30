@@ -46,7 +46,8 @@ build-guest.sh's, built once into ~/.cache/b43-pmap/guest.
 
 The results go to OUT (default map-BOARD): map.tsv, one row per run (input,
 read, baseline value, value, status, outputs changed) and map.jsonl with
-every change; outputs.tsv, for each output the inputs that change it. A
+every change, with --diffs N each output's first N differing values as
+well; outputs.tsv, for each output the inputs that change it. A
 second run with the same OUT goes on from where the first stopped.
 """
 
@@ -211,10 +212,11 @@ def input_bits(key):
     return int(kind[4:]) if kind.startswith("mmio") else 16
 
 
-def diff(base, run, noise):
+def diff(base, run, noise, keep=0):
     """The outputs whose sequences differ, each as (output, first index
     that differs, base value there, run value there, base count, run
-    count)."""
+    count), and with keep the first keep differing values as [index, base
+    value, run value], beyond the shorter sequence as None."""
     changed = []
     for out in sorted(set(base) | set(run)):
         if out in noise:
@@ -224,13 +226,18 @@ def diff(base, run, noise):
             continue
         i = next((k for k in range(min(len(a), len(b))) if a[k] != b[k]),
                  min(len(a), len(b)))
-        changed.append((out, i, a[i] if i < len(a) else None,
-                        b[i] if i < len(b) else None, len(a), len(b)))
+        c = (out, i, a[i] if i < len(a) else None,
+             b[i] if i < len(b) else None, len(a), len(b))
+        if keep:
+            at = lambda x, k: x[k] if k < len(x) else None
+            c += ([[k, at(a, k), at(b, k)] for k in range(i, max(len(a), len(b)))
+                   if at(a, k) != at(b, k)][:keep],)
+        changed.append(c)
     return changed
 
 
 def fmt_change(c):
-    out, i, a, b, na, nb = c
+    out, i, a, b, na, nb = c[:6]
     v = lambda x: "-" if x is None else f"{x:x}"
     s = f"{out} {v(a)}>{v(b)}"
     if i:
@@ -492,6 +499,9 @@ def main():
     ap.add_argument("--reads", metavar="FILE",
                     help="change only the reads FILE names, one per line: a number "
                     "as in reads.tsv, N-M, INPUT, INPUT@READS")
+    ap.add_argument("--diffs", type=int, default=0, metavar="N",
+                    help="map.jsonl keeps each output's first N differing values, "
+                    "not only its first")
     ap.add_argument("--spread", action="store_true",
                     help="values spread over the register's range, not around "
                     "its baseline value")
@@ -608,7 +618,7 @@ def main():
         status, log, d = runner.run(f"r{i}", [f"{key}={v:#x}" + (f"@{n}" if n else "")])
         changed = []
         if status == "ok":
-            changed = diff(base_out, parse_log(log)[1], noise)
+            changed = diff(base_out, parse_log(log)[1], noise, args.diffs)
         if not args.keep:
             shutil.rmtree(d, ignore_errors=True)
         with lock:
