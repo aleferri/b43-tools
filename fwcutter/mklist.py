@@ -66,10 +66,11 @@ md5sum = hashlib.md5(open(fn, "rb").read())
 print("static struct extract _%s[] =" % md5sum.hexdigest())
 print("{")
 
-sym_re = re.compile(r"([0-9a-fA-F]+)\s+g\s+O\s+\.rodata\s+([0-9a-fA-F]+) d11([-_\s\w0-9]+)")
+# Global, or local as in the hybrid wl's wlc_hybrid.o_shipped
+sym_re = re.compile(r"([0-9a-fA-F]+)\s+[gl]\s+O\s+\.rodata\s+([0-9a-fA-F]+) d11([-_\s\w0-9]+)")
 ucode_re = re.compile(r"ucode(\d+)")
 # Stored as bytes, 7 per instruction: wlc_ucode_write_byte() in the driver
-packed_re = re.compile(r"ucode\d+_(sslpn|sslpn_nobt|lcn)$")
+packed_re = re.compile(r"ucode\d+_(sslpn|sslpn_nobt|lcn|lcn40)$")
 
 for sym in syms:
 	sym = sym.strip()
