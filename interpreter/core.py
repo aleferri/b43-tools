@@ -231,6 +231,9 @@ TX_SERIAL = SprTrigger(spr=0x320, bits=0x8000)
 # TX FIFO setup on corerev 42, as the stock driver's bus capture shows it.
 XMTFIFOCMD_BUSY = HostBusy(spr=0x0A0, bits=0x0001)
 AGGFIFODATA0_GO = HostTaken(spr=0x098, bits=0x8000)
+# Up to corerev 39: the FIFO reset of XMTFIFOCMD reads back clear (ucode33_lcn40
+# mmio-attach: 0x8500 written, 0x0500 read).
+XMTFIFOCMD_RESET = HostTaken(spr=0x0A0, bits=0x8000)
 
 _PROFILES = (
     ((5, 14), Core(corerev=5, isa=psm5, buses=(PHY_D11,),
@@ -241,7 +244,8 @@ _PROFILES = (
                     read_from=(16, 22), crypto=CRYPTO, four_wire=FOUR_WIRE)),
     ((24, 39), Core(corerev=24, isa=psm15, buses=(PHY_D11, RADIO),
                     handshakes=(RXE_SUSPEND, CORECTL, CRYPT_GO, ADDR_CMD, ADDR_LOOKUP),
-                    tx_go=TX_TEMPLATE, read_from=(24, 26, 29, 30, 33), crypto=CRYPTO)),
+                    tx_go=TX_TEMPLATE, read_from=(24, 26, 29, 30, 33), crypto=CRYPTO,
+                    host_regs=(XMTFIFOCMD_RESET,))),
     ((40, None), Core(corerev=42, isa=psm15, buses=(PHY_GO, RADIO, TEMPLATE40),
                       handshakes=(CORECTL, ADDR_CMD), tx_go=TX_SERIAL,
                       read_from=(40, 42, 49), crypto=CRYPTO40,

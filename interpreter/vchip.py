@@ -323,6 +323,18 @@ class Chip:
         if n in self.watched:
             self.hw_dirty = True
 
+    def xmtfifo_bank(self, k, part):
+        """XMTFIFODEF and XMTFIFODEF1 per FIFO, selected by XMTFIFOCMD bits 8-10
+        (ucode33_lcn40 mmio-attach reads back each FIFO's own definition)."""
+        bank = self.__dict__.setdefault('_fifodef', {})
+        sel = (self.m.spr.get(0x0A0, 0) >> 8) & 7
+        if k in (0x090, 0x096):
+            bank[(k, sel)] = part & 0xFFFF
+        elif k == 0x0A0:
+            for r in (0x090, 0x096):
+                if (r, sel) in bank:
+                    self.spr_write(r, bank[(r, sel)])
+
     def host_reg_write(self, off, val, bits):
         """The effect of a host MMIO write on the MAC registers, the TSF and
         the IHR; bits is 16 or 32."""
@@ -345,6 +357,7 @@ class Chip:
                 else:
                     hr = self.host_regs.get(k)
                     self.spr_write(k, hr.after_write(part) if hr else part)
+                    self.xmtfifo_bank(k, part)
         elif off == MACCMD:
             self.spr_write(SPR_MAC_CMD, val)
         elif off == IRQ_REASON:
@@ -425,6 +438,8 @@ class Chip:
             self.ram_control = (self.ram_control + 4) & 0xFFFFFFFF
         elif off == PHY_CONTROL:
             self.phy_addr = val & 0xFFFF
+            if bits == 32:
+                self.phy.write(self.phy_addr, (val >> 16) & 0xFFFF)
         elif off == PHY_DATA:
             self.phy.write(self.phy_addr, val)
         elif off in (RADIO_CONTROL, RADIO24_CONTROL):
