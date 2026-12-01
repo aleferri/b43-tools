@@ -247,6 +247,39 @@ static void swap_endianness_iv(struct iv *iv)
 	iv->val = bswap_32(iv->val);
 }
 
+/*
+ * 7 bytes per instruction, the codeword big-endian, to the 8 bytes b43
+ * uploads: two big-endian words, the low one first. The driver unpacks them
+ * so too (wlc_ucode_write_byte(): bytes 3..6, then 0..2), as the bus
+ * captures of its ucode upload show.
+ */
+static uint8_t *unpack_ucode7(const uint8_t *in, size_t *len)
+{
+	size_t n = *len / 7, size = n * 8, i;
+	uint8_t *out;
+
+	out = malloc(size ? size : 1);
+	if (!out) {
+		perror("failed to allocate buffer");
+		exit(3);
+	}
+	for (i = 0; i < n; i++) {
+		const uint8_t *p = in + 7 * i;
+		uint8_t *q = out + 8 * i;
+
+		q[0] = p[3];
+		q[1] = p[4];
+		q[2] = p[5];
+		q[3] = p[6];
+		q[4] = 0;
+		q[5] = p[0];
+		q[6] = p[1];
+		q[7] = p[2];
+	}
+	*len = size;
+	return out;
+}
+
 static uint8_t *read_object(FILE *f, const struct extract *extract)
 {
 	uint8_t *buf;
@@ -388,12 +421,18 @@ static void extract_or_identify(FILE *f, const char *dir,
 	buf = read_object(f, extract);
 
 	switch (extract->type) {
-	case EXT_UCODE_3_PACKED:
+	case EXT_UCODE_3_PACKED: {
 		/* A byte array, the same in either byte order */
+		uint8_t *packed = buf;
+
 		data_length = extract->length;
+		buf = unpack_ucode7(packed, &data_length);
+		free(packed);
+		analyse_ucode(3, buf, data_length);
 		hdr.type = FW_TYPE_UCODE;
 		hdr.size = to_be32(data_length);
 		break;
+	}
 	case EXT_UCODE_3:
 		ucode_rev += 1;
 	case EXT_UCODE_2:

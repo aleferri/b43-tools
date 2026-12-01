@@ -14,8 +14,9 @@ md5 74fc13626ed4a592a94b235787a9f6aa, ucode 784.2). `b43-fwcutter -w fw`
 extracts 14 ucode with code in them and their initvals; all report UCODEREV
 0x0310, PATCH 2. `ucode16_sslpn`, `ucode16_sslpn_nobt`, `ucode22_sslpn` and
 `ucode24_lcn` are packed in 7 bytes per instruction (the driver's
-`wlc_ucode_write_byte` writes bytes 3..6, then 0..2); fwcutter writes them out
-as they are.
+`wlc_ucode_write_byte` writes bytes 3..6, then 0..2); fwcutter wrote them out
+as they are when the table below was taken, and now unpacks them to the
+8-byte words b43 uploads.
 
 `wlD6220.o_save` of the D6220 driver (md5 ca7d51a97cb0228bb099d15bb20b6704,
 ucode 0x3A0, PATCH 0x2715) is not in `b43-fwcutter`'s list: its ucode and
