@@ -71,6 +71,11 @@ with its reads (`radio:0x214@1-3,72`) or without, all of them
 (`radio:0x217`). A read of a poll in it stays as captured but with
 `--polls`, and `pmap.py` says how many.
 
+`--sets FILE` makes the runs a file names instead of the map's: per line one
+or more of `boardx.py`'s `--set`, `INPUT=VALUE` or `INPUT=VALUE@READS`, each
+a run of its own (`phy:0x4a5=0xbfac@6`), polls included. It takes none of
+the options that choose the map's inputs and values.
+
 Where the register's range has no room for one of the values, and for every
 input with `--spread`, they are near 1/8, 3/8, 5/8 and 7/8 of the range. A
 register whose reads change all together has its values around its first

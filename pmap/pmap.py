@@ -31,6 +31,10 @@ its M-th, numbered as OUT/reads.tsv lists them.
 in reads.tsv or a range of them, an input with its reads (radio:0x214@1-3,72)
 or without.
 
+--sets FILE makes the runs a file names instead of the map's: per line one
+or more of boardx.py's --set, INPUT=VALUE or INPUT=VALUE@READS, each a run
+of its own.
+
 An output is a register the driver writes: PHY addr, RAD addr, SHM addr
 (the object window's index), MMIO off/bits. It changed when the sequence
 of values written to it differs from the baseline's.
@@ -322,37 +326,99 @@ def enumerate_inputs(reads, polls, per_read, only, in_polls, window):
             yield key, spec, vals[ns[0] - 1], {vals[n - 1] for n in ns}
 
 
+def input_reads(spec, reads):
+    """The input and the numbers of its reads of INPUT or INPUT@READS, as
+    the baseline has them."""
+    key, _, at = spec.partition("@")
+    kind, idx = key.split(":")
+    key = f"{kind}:{int(idx, 0):#x}"
+    if key not in reads:
+        raise ValueError("the baseline does not read it")
+    ns = parse_reads(at) if at else range(1, len(reads[key]) + 1)
+    if not 1 <= min(ns) <= max(ns) <= len(reads[key]):
+        raise ValueError(f"the baseline reads it {len(reads[key])} times")
+    return key, ns
+
+
+def file_lines(path):
+    """(number, line) of each line of a file that is not empty once its #
+    comment is cut."""
+    with open(path) as f:
+        for i, line in enumerate(f, 1):
+            line = line.split("#")[0].strip()
+            if line:
+                yield i, line
+
+
 def reads_file(path, order, reads):
     """The reads a file names, (input key, number) of each: per line a
     baseline read's number as in reads.tsv or a range of them, 2538-2627,
     or an input with its reads, radio:0x214@1-3,72, or without, all of
     them. # starts a comment."""
     out = set()
-    with open(path) as f:
-        for i, line in enumerate(f, 1):
-            line = line.split("#")[0].strip()
-            if not line:
+    for i, line in file_lines(path):
+        try:
+            if line[0].isdigit():
+                a, _, b = line.partition("-")
+                a, b = int(a), int(b or a)
+                if not 1 <= a <= b <= len(order):
+                    raise ValueError(f"the baseline reads 1-{len(order)}")
+                out.update(order[a - 1:b])
                 continue
-            try:
-                if line[0].isdigit():
-                    a, _, b = line.partition("-")
-                    a, b = int(a), int(b or a)
-                    if not 1 <= a <= b <= len(order):
-                        raise ValueError(f"the baseline reads 1-{len(order)}")
-                    out.update(order[a - 1:b])
-                    continue
-                key, _, at = line.partition("@")
-                kind, idx = key.split(":")
-                key = f"{kind}:{int(idx, 0):#x}"
-                if key not in reads:
-                    raise ValueError("the baseline does not read it")
-                ns = parse_reads(at) if at else range(1, len(reads[key]) + 1)
-                if not 1 <= min(ns) <= max(ns) <= len(reads[key]):
-                    raise ValueError(f"the baseline reads it {len(reads[key])} times")
-                out.update((key, n) for n in ns)
-            except ValueError as e:
-                sys.exit(f"pmap: {path}:{i}: {line}: {e}")
+            key, ns = input_reads(line, reads)
+            out.update((key, n) for n in ns)
+        except ValueError as e:
+            sys.exit(f"pmap: {path}:{i}: {line}: {e}")
     return out
+
+
+def sets_file(path, reads):
+    """The runs a file names, (input key, reads, baseline value, value) of
+    each: boardx.py's --set, INPUT=VALUE or INPUT=VALUE@READS, one or more
+    per line. # starts a comment."""
+    runs = []
+    for i, line in file_lines(path):
+        for word in line.split():
+            try:
+                spec, _, val = word.partition("=")
+                val, _, at = val.partition("@")
+                key, ns = input_reads(spec + ("@" + at if at else ""), reads)
+                v = int(val, 0)
+                if not 0 <= v < 1 << input_bits(key):
+                    raise ValueError(f"not a {input_bits(key)}-bit value")
+            except ValueError as e:
+                sys.exit(f"pmap: {path}:{i}: {word}: {e}")
+            runs.append((key, read_spec(ns) if at else None,
+                         reads[key][min(ns) - 1], v))
+    return runs
+
+
+def mapped_runs(args, reads, polls, order):
+    """The map's runs: each input of the baseline's reads that --from,
+    --to, --reads, --only and --polls keep, with its 4 values."""
+    first = 1 if args.first is None else args.first
+    last = len(order) if args.last is None else args.last
+    if not 1 <= first <= last <= len(order):
+        sys.exit(f"pmap: --from {first} --to {last}: the baseline reads "
+                 f"1-{len(order)}, see {args.out}/reads.tsv")
+    window = set(order[first - 1:last])
+    if args.reads:
+        listed = reads_file(args.reads, order, reads)
+        window &= listed
+        other = sum((n in polls.get(k, ())) != args.polls for k, n in listed)
+        if other:
+            print(f"pmap: {other} of {args.reads}'s reads "
+                  f"{'outside polls' if args.polls else 'in polls'} left as captured"
+                  f"{'' if args.polls else ' (--polls changes them)'}", flush=True)
+    if (first, last) != (1, len(order)):
+        print(f"pmap: reads {first}-{last} of {len(order)}", flush=True)
+
+    runs = []
+    for key, n, orig, avoid in enumerate_inputs(reads, polls, args.per_read,
+                                                args.only, args.polls, window):
+        for v in values(input_bits(key), orig, avoid, args.spread):
+            runs.append((key, n, orig, v))
+    return runs
 
 
 def write_outputs(out_dir):
@@ -499,6 +565,9 @@ def main():
     ap.add_argument("--reads", metavar="FILE",
                     help="change only the reads FILE names, one per line: a number "
                     "as in reads.tsv, N-M, INPUT, INPUT@READS")
+    ap.add_argument("--sets", metavar="FILE",
+                    help="make the runs FILE names instead of the map's, one or "
+                    "more per line: INPUT=VALUE, INPUT=VALUE@READS")
     ap.add_argument("--diffs", type=int, default=0, metavar="N",
                     help="map.jsonl keeps each output's first N differing values, "
                     "not only its first")
@@ -514,6 +583,11 @@ def main():
     ap.add_argument("--keep", action="store_true", help="keep each run's directory")
     ap.add_argument("--dry-run", action="store_true", help="list the inputs and stop")
     args = ap.parse_args()
+    if args.sets and (args.per_read or args.only or args.first is not None or
+                      args.last is not None or args.reads or args.spread or
+                      args.polls):
+        ap.error("--sets names its runs: no --per-read, --only, --from, --to, "
+                 "--reads, --spread or --polls")
     args.out_given = args.out is not None
 
     args.trace = board_trace(args.traces, args.board)
@@ -569,28 +643,8 @@ def main():
         for i, (key, n) in enumerate(order, 1):
             f.write(f"{i}\t{key}\t{n}\t{reads[key][n - 1]:x}\t"
                     f"{'poll' if n in polls.get(key, ()) else ''}\n")
-    first = 1 if args.first is None else args.first
-    last = len(order) if args.last is None else args.last
-    if not 1 <= first <= last <= len(order):
-        sys.exit(f"pmap: --from {first} --to {last}: the baseline reads "
-                 f"1-{len(order)}, see {args.out}/reads.tsv")
-    window = set(order[first - 1:last])
-    if args.reads:
-        listed = reads_file(args.reads, order, reads)
-        window &= listed
-        other = sum((n in polls.get(k, ())) != args.polls for k, n in listed)
-        if other:
-            print(f"pmap: {other} of {args.reads}'s reads "
-                  f"{'outside polls' if args.polls else 'in polls'} left as captured"
-                  f"{'' if args.polls else ' (--polls changes them)'}", flush=True)
-    if (first, last) != (1, len(order)):
-        print(f"pmap: reads {first}-{last} of {len(order)}", flush=True)
-
-    runs = []
-    for key, n, orig, avoid in enumerate_inputs(reads, polls, args.per_read,
-                                                args.only, args.polls, window):
-        for v in values(input_bits(key), orig, avoid, args.spread):
-            runs.append((key, n, orig, v))
+    runs = sets_file(args.sets, reads) if args.sets else \
+        mapped_runs(args, reads, polls, order)
     print(f"pmap: {len(runs)} runs", flush=True)
     if args.dry_run:
         for key, n, orig, v in runs:
