@@ -76,7 +76,10 @@ The same on the D6220 driver:
     ucode49             49       arch15 8      5968   0        ac9initvals49     yes   3 of 3
 
 The LCN and LCN40 ucode of the HP 2230's and Compaq CQ57's wl, rebuilt from
-bus captures of the stock `up` (b43-next-trace-tools' `fw-from-capture`):
+bus captures of the stock `up` (b43-next-trace-tools' `fw-from-capture`);
+the hybrid wl 6.30.223.271's `wlc_hybrid.o_shipped` (x86_64) gives the same
+832.127 `ucode33_lcn40` through fwcutter, and its five `lcn40Ninitvals33`
+sets, all equal, three writes more than the capture's at its start:
 
     ucode               corerev  wl     UCODEREV  instr  vs dasm  boot  beacons  rxframe
     ucode24_lcn         24       6.30   832.110   4981   0        yes   3 of 3   pushed
