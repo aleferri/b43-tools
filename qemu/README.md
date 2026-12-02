@@ -5,8 +5,9 @@ qemu: a Broadcom board as a PCI device
 knows nothing of the chip: BAR0, the vendor part of the configuration space
 and the passing of the virtual clock go to a board served on a UNIX socket
 (`interpreter/boardd.py`), and the board's interrupt line comes back with
-every reply. A driver in the guest, b43 or wl, runs on the board as on the
-card. The protocol is at the head of `bcm_board.c`.
+every reply. Before its reply the board may read and write the guest's
+memory, as the chip's DMA engines do. A driver in the guest, b43 or wl, runs
+on the board as on the card. The protocol is at the head of `bcm_board.c`.
 
 It is for QEMU 8.2.2, Ubuntu's source (`qemu_8.2.2+ds.orig.tar.xz`):
 

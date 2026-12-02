@@ -15,7 +15,13 @@
  *   T <us>                  time passes        -> K <irq>
  *   Q                       end                -> K <irq>
  *
- * Numbers in hex. Time goes before an access when tick-us of virtual time
+ * Before its reply the board may master the bus, as the chip's DMA engines
+ * do, with requests of its own, each answered at once:
+ *
+ *   M <addr> <len>          read guest memory  -> D <bytes>
+ *   S <addr> <bytes>        write guest memory -> A
+ *
+ * Numbers in hex, bytes as two hex digits each, in memory order. Time goes before an access when tick-us of virtual time
  * have passed since the last T, and on a timer every tick-us, so that the
  * board runs while the guest waits for its interrupt.
  *
@@ -54,17 +60,66 @@ struct BcmBoardState {
     uint32_t tick_us;
 
     FILE *rx, *tx;
+    char *line;
+    size_t line_size;
     int64_t last_us;
 };
 
-/* Sends one request and reads its reply; the reply's value, 0 for a K. */
+static void board_lost(BcmBoardState *s)
+{
+    error_report("bcm-board: the board stopped answering");
+    fclose(s->tx);
+    fclose(s->rx);
+    s->tx = s->rx = NULL;
+}
+
+/* A read of guest memory the board asked for, answered as D <bytes> */
+static void board_dma_read(BcmBoardState *s, uint64_t addr, uint64_t len)
+{
+    uint8_t *buf = g_malloc(len);
+    uint64_t i;
+
+    pci_dma_read(PCI_DEVICE(s), addr, buf, len);
+    fputs("D ", s->tx);
+    for (i = 0; i < len; i++) {
+        fprintf(s->tx, "%02x", buf[i]);
+    }
+    fputc('\n', s->tx);
+    fflush(s->tx);
+    g_free(buf);
+}
+
+/* A write of guest memory the board asked for, answered as A */
+static bool board_dma_write(BcmBoardState *s, uint64_t addr, const char *hex)
+{
+    size_t n = strspn(hex, "0123456789abcdefABCDEF") / 2, i;
+    uint8_t *buf = g_malloc(n);
+
+    for (i = 0; i < n; i++) {
+        if (sscanf(hex + 2 * i, "%2hhx", &buf[i]) != 1) {
+            g_free(buf);
+            return false;
+        }
+    }
+    pci_dma_write(PCI_DEVICE(s), addr, buf, n);
+    g_free(buf);
+    fputs("A\n", s->tx);
+    fflush(s->tx);
+    return true;
+}
+
+/*
+ * Sends one request and reads its reply, serving the board's DMA requests
+ * that come before it; the reply's value, 0 for a K.
+ */
 static uint32_t board_request(BcmBoardState *s, const char *fmt, ...)
     G_GNUC_PRINTF(2, 3);
 
 static uint32_t board_request(BcmBoardState *s, const char *fmt, ...)
 {
-    char line[64];
     unsigned val = 0, irq = 0;
+    uint64_t addr, len;
+    int pos;
     va_list ap;
 
     if (!s->tx) {
@@ -74,14 +129,26 @@ static uint32_t board_request(BcmBoardState *s, const char *fmt, ...)
     vfprintf(s->tx, fmt, ap);
     va_end(ap);
     fflush(s->tx);
-    if (!fgets(line, sizeof(line), s->rx) ||
-        !((line[0] == 'V' && sscanf(line, "V %x %x", &val, &irq) == 2) ||
-          (line[0] == 'K' && sscanf(line, "K %x", &irq) == 1))) {
-        error_report("bcm-board: the board stopped answering");
-        fclose(s->tx);
-        fclose(s->rx);
-        s->tx = s->rx = NULL;
-        return ~0u;
+    for (;;) {
+        if (getline(&s->line, &s->line_size, s->rx) < 0) {
+            board_lost(s);
+            return ~0u;
+        }
+        if (s->line[0] == 'M' &&
+            sscanf(s->line, "M %" SCNx64 " %" SCNx64, &addr, &len) == 2) {
+            board_dma_read(s, addr, len);
+        } else if (s->line[0] == 'S' &&
+                   sscanf(s->line, "S %" SCNx64 " %n", &addr, &pos) == 1 &&
+                   board_dma_write(s, addr, s->line + pos)) {
+            continue;
+        } else if ((s->line[0] == 'V' &&
+                    sscanf(s->line, "V %x %x", &val, &irq) == 2) ||
+                   (s->line[0] == 'K' && sscanf(s->line, "K %x", &irq) == 1)) {
+            break;
+        } else {
+            board_lost(s);
+            return ~0u;
+        }
     }
     pci_set_irq(PCI_DEVICE(s), irq != 0);
     return val;
@@ -199,6 +266,7 @@ static void board_exit(PCIDevice *pdev)
         fclose(s->tx);
         fclose(s->rx);
     }
+    free(s->line);
 }
 
 static Property board_props[] = {
