@@ -631,12 +631,12 @@ def main():
                    "inputs": {k: len(v) for k, v in reads.items()},
                    "polls": {k: read_spec(v) for k, v in sorted(polls.items())}},
                   f, indent=1)
+    in_polls = ("changed where --sets names them" if args.sets else
+                "the only ones changed" if args.polls else "left as captured")
     print(f"pmap: {len(reads)} registers read, {len(base_out)} written, "
           f"{len(noise)} of them noise: {', '.join(sorted(noise)) or '-'}; "
           f"{sum(len(v) for v in polls.values())} reads in polls of "
-          f"{len(polls)} registers, "
-          f"{'the only ones changed' if args.polls else 'left as captured'}",
-          flush=True)
+          f"{len(polls)} registers, {in_polls}", flush=True)
 
     with open(os.path.join(args.out, "reads.tsv"), "w") as f:
         f.write("read\tinput\tits read\tvalue\tpoll\n")
