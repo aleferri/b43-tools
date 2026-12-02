@@ -21,8 +21,10 @@ of it and one below 2/5 of it (for 40: 37, 43, 101, 13); with --spread, near
 1/8, 3/8, 5/8 and 7/8 of the register's range.
 
 A read in a poll, a register read twice or more in a row with nothing else
-in between, is served as captured: what a poll that never ends does is a
-map of its own, --polls, which changes those reads only.
+in between but writes that select it again, is served as captured: what a
+poll that never ends does is a map of its own, --polls, which changes those
+reads only. The board serves the driver's polls from the capture's however
+long they last (replay.py).
 
 --from N and --to M change only the baseline's reads from its N-th or up to
 its M-th, numbered as OUT/reads.tsv lists them.
@@ -74,12 +76,10 @@ import time
 
 from boardx import parse_reads
 import dma
+from replay import DATA, INDEX, reselects
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-DATA = {0x3FE: "phy", 0x3FA: "radio", 0x3F8: "radio", 0x3DA: "radio",
-        0x164: "obj", 0x166: "obj"}
-INDEX = {0x3FC: "phy", 0x3F6: "radio", 0x3D8: "radio", 0x160: "obj"}
 
 DMA_SOF, DMA_EOF = dma.CTRL1_SOF, dma.CTRL1_EOF
 
@@ -111,7 +111,8 @@ def parse_log(path):
     values written in order) and the polls (input key -> the numbers of its
     reads in one) of a boardx.py log, and the order of the reads ((input
     key, number) of each). A poll is a register read twice or more in a
-    row, with nothing else in between. The board's DMA and the frames it
+    row, with nothing in between but writes that select it again, as
+    replay.py serves them. The board's DMA and the frames it
     sends are outputs too: TXD/RXD FIFO ctrl1|ctrl2 of each descriptor, and
     each word of a frame, TX FIFO (what the driver queued, from start to
     end of frame) and AIR FIFO (what the chip sent). The DMA's ring
@@ -169,6 +170,8 @@ def parse_log(path):
                     polls.setdefault(key, set()).update(run)
                 last = key
                 continue
+            if not reselects(off, val, index):
+                last = None
             if off in INDEX:
                 index[INDEX[off]] = val
             ring = dma_register(off)

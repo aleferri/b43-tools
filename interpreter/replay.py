@@ -14,7 +14,14 @@
 recorded it, by BAR0 offset.
 
 Each register has the queue of the values read from it, in the capture's
-order; the last one comes again once the queue runs out. A register is its
+order; the last one comes again once the queue runs out. The queue is in
+polls: a poll is a register read once, or more in a row with nothing in
+between but writes that select it again (a data port's index rewritten with
+the same value). A poll of the driver takes its values from one of the
+capture's: past its last one it gets that one again, and the driver's next
+poll takes the capture's next, whatever of the one before it left. So a
+driver that polls longer or shorter than the capture, a model being slower
+or faster, finds the queue where it would be. A register is its
 width and BAR0 offset, and for the D11 core's data ports the index last
 written: PHY 0x3FC (0x3FE), radio 0x3F6 (0x3FA, 0x3F8) and 0x3D8 (0x3DA),
 object window 0x160 (0x164, 0x166). The window is the BAR0 offset's, not the
@@ -34,6 +41,12 @@ INDEX = {0x3FC: "phy", 0x3F6: "radio", 0x3D8: "radio", 0x160: "obj"}
 DATA = {0x3FE: "phy", 0x3FA: "radio", 0x3F8: "radio", 0x3DA: "radio",
         0x164: "obj", 0x166: "obj"}
 KEEP_MISSES = 50
+
+
+def reselects(off, val, index):
+    """Whether a write selects again what a data port's index already
+    selects, which does not end a poll."""
+    return off in INDEX and index.get(INDEX[off]) == val
 
 
 def mmiotrace(path, bar_size):
@@ -57,16 +70,22 @@ class Replay:
         self.acc = list(accesses)
         self.lookahead = lookahead
         self.queues = {}
-        index = {}
+        self.starts = {}                # per register: whether each read starts a poll
+        index, last = {}, None
         for write, bits, off, val in self.acc:
             if write:
+                if not reselects(off, val, index):
+                    last = None
                 if off in INDEX:
                     index[INDEX[off]] = val
             else:
                 key = (bits, off, index.get(DATA.get(off)))
                 self.queues.setdefault(key, []).append(val)
+                self.starts.setdefault(key, []).append(key != last)
+                last = key
         self.pos = dict.fromkeys(self.queues, 0)
         self.index = {}
+        self.last = None                # the register of the driver's last read, while it polls
         self.cursor = 0
         self.accesses = self.skipped = self.unknown = self.exhausted = 0
         self.misses = []
@@ -75,16 +94,23 @@ class Replay:
     def value(self, off, bits):
         key = (bits, off, self.index.get(DATA.get(off)))
         q = self.queues.get(key)
+        polling = self.last == key
         if q is None:
             self.unknown += 1
             return None
-        if self.pos[key] < len(q):
-            val = q[self.pos[key]]
-            self.pos[key] += 1
+        pos, starts = self.pos[key], self.starts[key]
+        if polling:
+            if pos == len(q) or starts[pos]:
+                return q[pos - 1]       # the capture's poll ended there
         else:
-            self.exhausted += 1
-            val = q[-1]
-        return val
+            while pos < len(q) and not starts[pos]:
+                pos += 1                # the rest of the capture's poll
+        if pos < len(q):
+            self.pos[key] = pos + 1
+            return q[pos]
+        self.pos[key] = pos
+        self.exhausted += 1
+        return q[-1]
 
     def read(self, off, bits):
         val = self.value(off, bits)
@@ -110,11 +136,16 @@ class Replay:
                 yield write, index.get(kind, 0) & ~read_flag, val
 
     def write(self, off, val, bits):
+        if not reselects(off, val, self.index):
+            self.last = None
         if off in INDEX:
             self.index[INDEX[off]] = val
         self.follow(True, bits, off, val)
 
     def follow(self, write, bits, off, val):
+        """Every access of the driver, answered by the replay or not."""
+        if not write:
+            self.last = (bits, off, self.index.get(DATA.get(off)))
         self.accesses += 1
         end = min(self.cursor + 1 + self.lookahead, len(self.acc))
         for j in range(self.cursor, end):

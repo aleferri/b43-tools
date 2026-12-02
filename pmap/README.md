@@ -72,10 +72,14 @@ together. `--only REGEX` keeps the inputs it matches (`'^radio:'`,
 `'^mmio16:0x3[89ab]'`); `--dry-run` lists the runs and stops.
 
 A read in a poll, a register read twice or more in a row with nothing else
-in between, is served as captured: what the driver does when a poll does not
-end is a map of its own, `--polls`, which changes those reads only, into
-`map-BOARD-polls`. A poll that ends at its first read is a read as any
-other.
+in between but writes that select it again (its data port's index rewritten
+with the same value), is served as captured: what the driver does when a
+poll does not end is a map of its own, `--polls`, which changes those reads
+only, into `map-BOARD-polls`. A poll that ends at its first read is a read as
+any other. The board serves a poll of the driver from one of the capture's,
+however many reads it takes (`replay.py`): a read past the capture's poll
+gets its last value again, and the driver's next poll the capture's next,
+so a poll that goes on for a changed value ends at the read after it.
 
 `--from N` and `--to M` keep the baseline's reads from its N-th or up to its
 M-th, numbered over all registers as in `reads.tsv`: the fourth read of the
