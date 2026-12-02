@@ -17,7 +17,11 @@ The ucode programs it so for a frame whose transmitter has a key (condition
   SPR 0x1E4   0x0100, and the key's 8 words into
   SPR 0x1E5   (16 bytes, little-endian words), the profile's key port, then
   WEP_CTL     that word | 0x0110: the start (0x0155 for slot 4).
-  SPR 0x262   8 after the start (4 after the address lookup before it).
+  SPR 0x262   bit 3 (8) set by the start, the bits already there kept (4
+              after the address lookup before it). Under 784.2 the chip reads
+              0x04 / 0x0C / 0x14 / 0x1C / 0x24 / 0x34 under load (1500
+              samples, ~200 each): bit 2 stays and bits 3-5 come and go, so
+              the start ORs its bit in rather than storing 8.
 
 What the chip shows of it:
 
@@ -57,7 +61,8 @@ ciphertext frames for 1474-byte plaintext ones, the receiver decrypting
 them). The RX-style start 0x0155 (slot 4 in bits 4-7) at the same place
 engaged the engine too but the frames came out undecodable, with TX
 underflows. Here the start is recorded, WEP_CTL reads back without bit 8
-(0x0015, as 784.2's sends read on the chip) and 0x262 is set to 8; the
+(0x0015, as 784.2's sends read on the chip) and 0x262 gets bit 3 (8) ORed
+in; the
 frame's bytes are not modelled. Not modelled: the MIC check's outcome (no RX
 status bit for it has been seen), TKIP and WEP."""
 import os
@@ -122,7 +127,7 @@ class CryptoEngine:
             txe = getattr(c, "txe", None)
             if (new & 0x01FF) == TX_START and getattr(txe, "frame_read", False):
                 self.tx_started = True
-                c.m.spr[SPR_TX_PROG] = TX_PROG_STARTED
+                c.m.spr[SPR_TX_PROG] = c.m.spr.get(SPR_TX_PROG, 0) | TX_PROG_STARTED
                 c.m.spr[SPR_WEP_CTL] = new & ~WEP_ARMED
                 self.log.append((c.clock, "TX start for the frame being sent"))
                 return
