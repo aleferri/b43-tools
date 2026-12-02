@@ -27,7 +27,10 @@ corerev, or `--corerev`), and what the driver puts in the DMA rings is an
 output too: `TXD/RXD fifo ctrl1|ctrl2` of each descriptor the chip takes
 (transmit) or the driver posts (receive), each 16-bit word of a frame the
 driver queues, `TXn +off` (TX header and frame), and of what the chip sends,
-`AIRn +off` (PLCP and frame). `--scan` has the guest ask wl for a scan once
+`AIRn +off` (PLCP and frame). A changed read of a register the chip models
+changes that read only, as with the replay; with `--hold` the register
+holds it from then on, so a later read of a read/write register returns it
+again. `--scan` has the guest ask wl for a scan once
 its interface is up, so that it transmits its probe requests, and waits
 `--wait` seconds (default 2) before it stops; the guest needs build-guest.sh's
 `wscan`.

@@ -340,6 +340,8 @@ class Runner:
             cmd += ["--set", s]
         if self.args.d11 is not None:
             cmd += ["--d11", f"{self.args.d11:#x}", "--corerev", str(self.args.corerev)]
+        if self.args.hold:
+            cmd += ["--hold"]
         bd = subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
                               stderr=open(os.path.join(d, "boardx.err"), "w"))
         for _ in range(200):
@@ -631,6 +633,9 @@ def main():
                     help="model the D11 core at this backplane address (boardd.py's "
                     "virtual chip, its revision wl-revinfo.txt's corerev or --corerev)")
     ap.add_argument("--corerev", type=lambda x: int(x, 0))
+    ap.add_argument("--hold", action="store_true",
+                    help="with --d11, a changed read is what the register holds from "
+                    "then on (default: only that read changes, as with the replay)")
     ap.add_argument("--scan", action="store_true",
                     help="the guest asks wl for a scan once its interface is up, "
                     "so that it transmits (a guest of build-guest.sh with wscan)")

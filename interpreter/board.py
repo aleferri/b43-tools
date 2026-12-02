@@ -33,8 +33,9 @@ as "host". A model may take the fallback's value of the read being answered
 with source(): None where the fallback has none.
 
 A tap sees every access after it is answered: tap.read(off, bits, val)
-returns the value the host gets, which the core that answered, if it
-changed, then observes; tap.write(off, val, bits), tap.event(text), what the
+returns the value the host gets; where it changed it, the core that
+answered then observes it with hold, as what the register holds from then
+on, and else forgets it; tap.write(off, val, bits), tap.event(text), what the
 cores report, and if it has them tap.config_write(off, val, bits) and
 tap.advance(us).
 """
@@ -47,7 +48,7 @@ PCIE2_BAR0_WIN2 = 0x70
 
 
 class Board:
-    def __init__(self, fallback, host_core=None, pcie_gen=1, cores=None):
+    def __init__(self, fallback, host_core=None, pcie_gen=1, cores=None, hold=False):
         self.fallback = fallback
         self.host_core = host_core
         self.win2_reg = PCIE2_BAR0_WIN2 if pcie_gen == 2 else BAR0_WIN2
@@ -55,6 +56,7 @@ class Board:
         self.config = bytearray(0x100)
         self.unmodelled = collections.Counter()
         self.tap = None
+        self.hold = hold
         self.host = None
         self.current = None             # (offset, bits) of the read a core answers
 
@@ -93,7 +95,7 @@ class Board:
         if self.tap is None:
             return val
         seen = self.tap.read(off, bits, val)
-        if modelled and seen != val and hasattr(core, "observed"):
+        if self.hold and modelled and seen != val and hasattr(core, "observed"):
             core.observed(rel, bits, seen)
         return seen
 

@@ -12,7 +12,8 @@ given (DMA tx|rx FIFO INDEX CTRL1 CTRL2 BYTES), a frame handed to the PHY
 INPUT is a register as replay.py keys its reads: phy:IDX, radio:IDX, obj:IDX
 (the data port's index) or mmio8|16|32:OFF (any other BAR0 offset). @N
 overrides only its N-th read, from 1, @N-M,K those reads; without it every
-read.
+read. A register the board models (--d11) goes on as if the read had not
+changed, or with --hold holds the value read.
 
 A SROM the capture reads whole, found by its CRC, keeps a valid CRC: a set
 of one of its words changes the CRC in its last word as well.
@@ -147,6 +148,9 @@ def main():
     ap.add_argument("--log", required=True)
     ap.add_argument("--report")
     ap.add_argument("--set", action="append", default=[], type=parse_set)
+    ap.add_argument("--hold", action="store_true",
+                    help="a set read is what a modelled register holds from then on "
+                    "(default: only that read changes)")
     boardd.add_options(ap)
     args = ap.parse_args()
     if args.d11 is not None and args.corerev is None:
@@ -155,6 +159,7 @@ def main():
     log = open(args.log, "w", buffering=1 << 20)
     rp = replay.Replay(replay.mmiotrace(args.trace, args.bar_size))
     b = boardd.make_board(args, rp)
+    b.hold = args.hold
     b.tap = Logged(rp, log, args.set)
     signal.signal(signal.SIGUSR1, lambda *_: b.report(sys.stderr))
     if os.path.exists(args.socket):
