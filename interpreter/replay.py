@@ -23,6 +23,11 @@ backplane's: an mmiotrace has no configuration writes to move it.
 The driver's accesses are followed against the capture's sequence: one that
 is the capture's next, or among the next `lookahead`, moves the cursor past
 it, any other is a miss; `misses` keeps the first ones.
+
+value() takes a read's value off its queue without following it, None for a
+register the capture never read, for a model that answers the read itself
+from it. port_accesses() gives the capture's accesses to the registers
+behind a data port, for a model to learn from (devices.calibrated()).
 """
 
 INDEX = {0x3FC: "phy", 0x3F6: "radio", 0x3D8: "radio", 0x160: "obj"}
@@ -67,20 +72,42 @@ class Replay:
         self.misses = []
         self.nmisses = 0
 
-    def read(self, off, bits):
+    def value(self, off, bits):
         key = (bits, off, self.index.get(DATA.get(off)))
         q = self.queues.get(key)
         if q is None:
             self.unknown += 1
-            val = 0
-        elif self.pos[key] < len(q):
+            return None
+        if self.pos[key] < len(q):
             val = q[self.pos[key]]
             self.pos[key] += 1
         else:
             self.exhausted += 1
             val = q[-1]
+        return val
+
+    def read(self, off, bits):
+        val = self.value(off, bits)
+        if val is None:
+            val = 0
         self.follow(False, bits, off, val)
         return val
+
+    def port_accesses(self, kind, read_flag=0):
+        """(write, register, value) of each access of the capture to the
+        registers behind the data ports of kind ("phy", "radio"), the
+        register's address without read_flag. A 32-bit write of the PHY
+        address carries the data in its high half."""
+        index = {}
+        for write, bits, off, val in self.acc:
+            if write and off == 0x3FC and bits == 32:
+                index["phy"] = val & 0xFFFF
+                if kind == "phy":
+                    yield True, val & 0xFFFF, val >> 16
+            elif write and off in INDEX:
+                index[INDEX[off]] = val
+            elif DATA.get(off) == kind and off not in (0x164, 0x166):
+                yield write, index.get(kind, 0) & ~read_flag, val
 
     def write(self, off, val, bits):
         if off in INDEX:

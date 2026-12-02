@@ -54,11 +54,7 @@ def board_regs(pairs):
     return regs
 
 
-def irq_line(chip):
-    return chip.mmio_read(vchip.IRQ_REASON, 32) & chip.mmio_read(vchip.IRQ_MASK, 32)
-
-
-def serve(chip, access_us, rx, tx):
+def serve(chip, rx, tx):
     for line in rx:
         req = line.split()
         if not req:
@@ -66,35 +62,22 @@ def serve(chip, access_us, rx, tx):
         op = req[0]
         if op == "W":
             off, val, bits = (int(x, 16) for x in req[1:4])
-            chip.advance(access_us)
             chip.mmio_write(off, val, bits)
-            tx.write(f"K {irq_line(chip):x}\n")
+            tx.write(f"K {chip.irq():x}\n")
         elif op == "R":
             off, bits = (int(x, 16) for x in req[1:3])
-            chip.advance(access_us)
             val = chip.mmio_read(off, bits) & ((1 << bits) - 1)
-            tx.write(f"V {val:x} {irq_line(chip):x}\n")
+            tx.write(f"V {val:x} {chip.irq():x}\n")
         elif op == "T":
             chip.advance(int(req[1], 16))
-            tx.write(f"K {irq_line(chip):x}\n")
+            tx.write(f"K {chip.irq():x}\n")
         elif op == "Q":
-            tx.write(f"K {irq_line(chip):x}\n")
+            tx.write(f"K {chip.irq():x}\n")
             tx.flush()
             return
         else:
             raise SystemExit(f"vchipd: bad request {line!r}")
         tx.flush()
-
-
-def report(chip, out):
-    w = out.write
-    w(f"corerev {chip.hw.corerev}, {chip.hw.isa.NAME}, {len(chip.prog)} instructions uploaded\n")
-    w(f"PSM {'stopped: ' + chip.stopped if chip.stopped else 'running' if chip.running else 'halted'}, "
-      f"pc {chip.m.pc:#06x}, {chip.steps} steps, TSF {chip.tsf()} us\n")
-    w(f"UCODEREV {chip.m.shm[0]:#06x} PATCH {chip.m.shm[1]:#06x}\n")
-    w("MMIO registers read without a model (offset: reads):\n")
-    for off, n in sorted(chip.unmodelled.items()):
-        w(f"  {off:#06x}: {n}\n")
 
 
 def main():
@@ -126,11 +109,12 @@ def main():
     devs = {"phy": devices.phy_device(args.phy_ver >> 8 & 0xF, board_regs(args.phy)),
             "radio": devices.radio_device(args.radio_id, board_regs(args.radio))}
     chip = vchip.Chip([], hw, devs, tx=tx, mhz=args.psm_mhz, phy_version=args.phy_ver,
-                      skip_time_waits=True, nap_us=args.nap_us, bus_latency=args.bus_latency)
-    serve(chip, args.access_us, sys.stdin, sys.stdout)
+                      skip_time_waits=True, nap_us=args.nap_us, bus_latency=args.bus_latency,
+                      access_us=args.access_us)
+    serve(chip, sys.stdin, sys.stdout)
     if args.report:
         with open(args.report, "w") as out:
-            report(chip, out)
+            chip.report(out)
 
 
 if __name__ == "__main__":

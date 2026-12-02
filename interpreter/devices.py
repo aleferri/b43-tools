@@ -11,7 +11,16 @@
 #   GNU General Public License for more details.
 """PHY and radio models: a register file plus behaviours, each owning some
 registers. What a PHY or radio type does is the list of its behaviours;
-devcheck.py measures each against captures."""
+devcheck.py measures each against captures.
+
+A device may have a source, source(addr): the value the board would give a
+host read of a register, from a capture, or None. A host read
+(host_read()) of a register no behaviour owns then reads the source's value
+but for the bits that read back as written, `rw[addr]` (all of them where
+rw has no entry), once the register has been written; of a register a
+behaviour owns, the source's where the behaviour does not know the value.
+What a host read returns is what the ucode reads after it. calibrated()
+learns rw, and the table cells the hardware changes, from a capture."""
 
 import vchip
 
@@ -22,6 +31,9 @@ class Device(vchip.RegisterFile):
     def __init__(self, name, behaviours=(), initial=None):
         super().__init__(name, initial)
         self.now = lambda: 0
+        self.source = None
+        self.rw = {}
+        self.wrote = set()
         self.owner = {}
         for b in behaviours:
             b.device = self
@@ -37,7 +49,30 @@ class Device(vchip.RegisterFile):
         if b:
             b.write(addr, value & 0xFFFF)
         else:
+            self.wrote.add(addr)
             super().write(addr, value)
+
+    def host_read(self, addr):
+        """A host read: the source is asked every time, so that a source
+        that answers in order stays in step with the host."""
+        b = self.owner.get(addr)
+        if self.source is None:
+            return self.read(addr)
+        value = self.source(addr)
+        if b:
+            known = b.known(addr)
+            got = b.read(addr)
+            if known or value is None:
+                return got
+            b.observe(addr, value)
+            return value
+        if value is None:
+            return super().read(addr)
+        if addr in self.wrote:
+            mask = self.rw.get(addr, 0xFFFF)
+            value = (self.regs.get(addr, 0) & mask) | (value & ~mask & 0xFFFF)
+        self.regs[addr] = value
+        return value
 
     def known(self, addr):
         b = self.owner.get(addr)
@@ -81,6 +116,8 @@ class TablePort:
         self.tables = {}
         self.table_id = self.offset = 0
         self.hi_in = self.hi_out = 0
+        self.hi_known = True        # hi_out is the cell's, not a guess
+        self.volatile = set()       # (table, offset) of cells the hardware changes
 
     def cell(self):
         return self.tables.setdefault(self.table_id, {})
@@ -110,26 +147,47 @@ class TablePort:
             return self.offset
         if addr == self.hi:
             return self.hi_out
+        known = self.cell_known()
         value = self.cell().get(self.offset, 0)
         self.step()
         if addr == self.lo:
-            self.hi_out = value >> 16
+            self.hi_out, self.hi_known = value >> 16, known
         return value & 0xFFFF
 
+    def cell_known(self):
+        return self.offset in self.cell() and (self.table_id, self.offset) not in self.volatile
+
     def known(self, addr):
-        if addr in (self.id_reg, self.offset_reg, self.hi):
+        if addr in (self.id_reg, self.offset_reg):
             return True
-        return self.offset in self.cell()
+        if addr == self.hi:
+            return self.hi_known
+        return self.cell_known()
+
+    def learn(self, addr, value):
+        """A captured read: the cell is volatile where it differs from what
+        was written there."""
+        if addr in (self.lo, self.alt):
+            cell = self.cell().get(self.offset)
+            if cell is not None and (cell & 0xFFFF if addr == self.lo else cell) != value:
+                self.volatile.add((self.table_id, self.offset))
+        elif addr == self.hi and self.hi_out != value:
+            self.volatile.add((self.table_id, (self.offset - 1) & 0xFFFF))
+        if addr != self.hi:
+            self.read(addr)
+        if addr in (self.lo, self.alt, self.hi):
+            self.observe(addr, value)
 
     def observe(self, addr, value):
         """A captured read: the cell read holds that value (the read stepped
-        the offset already)."""
+        the offset already; a read of the high half follows the low one's)."""
+        off = (self.offset - 1) & 0xFFFF
+        old = self.cell().get(off, 0)
         if addr in (self.lo, self.alt):
-            off = (self.offset - 1) & 0xFFFF
-            old = self.cell().get(off, 0)
             self.cell()[off] = old & ~0xFFFF | value if addr == self.lo else value
         elif addr == self.hi:
-            self.hi_out = value
+            self.hi_out, self.hi_known = value, True
+            self.cell()[off] = old & 0xFFFF | value << 16
 
     def waiting(self):
         return False
@@ -143,16 +201,17 @@ class TablePort:
 
 class BusyBits:
     """A command register whose bits stay set for `us` microseconds after a
-    write that sets them, then clear."""
+    write that sets them, then clear; the `taken` bits of a write never read
+    back."""
 
-    def __init__(self, reg, bits, us):
-        self.reg, self.bits, self.us = reg, bits, us
+    def __init__(self, reg, bits, us, taken=0):
+        self.reg, self.bits, self.us, self.taken = reg, bits, us, taken
         self.registers = (reg,)
         self.value = None
         self.since = None
 
     def write(self, addr, value):
-        self.value = value
+        self.value = value & ~self.taken
         self.since = self.device.now() if value & self.bits else None
 
     def read(self, addr):
@@ -252,6 +311,14 @@ PHY_BEHAVIOURS = {
     0x05: lambda: [TablePort(None, 0x455, 0x456, 0x457)],                 # LP
     0x07: lambda: [TablePort(None, 0x072, 0x073, 0x074)],                 # HT
     0x08: lambda: [TablePort(None, 0x455, 0x456, 0x457)],                 # LCN
+    0x0A: lambda: [                                                       # LCN40
+        TablePort(None, 0x455, 0x456, 0x457),
+        # The HP 2230's BCM43142 (mmio-attach): the TX I/Q-LO calibration's
+        # start, polled 2568..4286 us; the PAPD's, 23..872 us, bit 15 not
+        # read back (0xb8a1 written, 0x38a1 then 0x38a0 read).
+        BusyBits(0x451, 0x8000, us=2600),
+        BusyBits(0x676, 0x0001, us=100, taken=0x8000),
+    ],
     0x0B: lambda: [                                                       # AC
         TablePort(0x00D, 0x00E, 0x00F, 0x010, 0x011),
         BusyBits(0x380, 0x8000, us=200),    # RX AFE calibration: 40 us..1 ms captured
@@ -267,6 +334,30 @@ RADIO_BEHAVIOURS = {
         StatusBits(0x40B, 0x0001, 0x0168),  # power-on: 0x0001 written, 0x0169 read
     ],
 }
+
+
+def calibrated(make, accesses):
+    """A device of make() that answers a host read from its source where the
+    capture's accesses ((write, register, value), replay.port_accesses())
+    show the hardware changing what was written: the bits of each register
+    no behaviour owns (rw), the cells of a table port."""
+    probe, rw = make(), {}
+    for write, addr, value in accesses:
+        b = probe.owner.get(addr)
+        if write:
+            probe.write(addr, value)
+        elif b is None:
+            if addr in probe.wrote:
+                rw[addr] = rw.get(addr, 0xFFFF) & ~(probe.regs.get(addr, 0) ^ value)
+            probe.regs[addr] = value
+        elif isinstance(b, TablePort):
+            b.learn(addr, value)
+    dev = make()
+    dev.rw = rw
+    for new, old in zip(dict.fromkeys(dev.owner.values()), dict.fromkeys(probe.owner.values())):
+        if isinstance(new, TablePort):
+            new.volatile = old.volatile
+    return dev
 
 
 def phy_device(phy_type, initial=None):

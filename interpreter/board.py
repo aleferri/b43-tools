@@ -23,10 +23,20 @@ The vendor configuration registers (0x40-0xFF) read back what was written.
 
 A core is a model of its registers at a backplane address: mmio_read(off,
 bits) and mmio_write(off, val, bits) with core-relative offsets, and
-optionally advance(us) and irq(). An access no core models goes to the
-fallback by BAR0 offset, which sees every write, and is counted by backplane
-address: what of the board something else than a model still answers. While
-the host core's address is not known, its region counts as "host".
+optionally models(off, bits), whether it answers a read itself, advance(us),
+irq(), set_host(host) to master the bus (host.read(addr, n), host.write(addr,
+data)) and observed(off, bits, val), a value the tap changed. A read no core
+models goes to the fallback by BAR0 offset, which sees every write, and is
+counted by backplane address: what of the board something else than a model
+still answers. While the host core's address is not known, its region counts
+as "host". A model may take the fallback's value of the read being answered
+with source(): None where the fallback has none.
+
+A tap sees every access after it is answered: tap.read(off, bits, val)
+returns the value the host gets, which the core that answered, if it
+changed, then observes; tap.write(off, val, bits), tap.event(text), what the
+cores report, and if it has them tap.config_write(off, val, bits) and
+tap.advance(us).
 """
 
 import collections
@@ -44,6 +54,9 @@ class Board:
         self.cores = cores or {}
         self.config = bytearray(0x100)
         self.unmodelled = collections.Counter()
+        self.tap = None
+        self.host = None
+        self.current = None             # (offset, bits) of the read a core answers
 
     def config_word(self, off):
         return int.from_bytes(self.config[off:off + 4], "little")
@@ -68,26 +81,55 @@ class Board:
     def mmio_read(self, off, bits):
         addr = self.backplane(off)
         core, rel = self.core(addr)
-        if core is None:
+        modelled = core is not None and (not hasattr(core, "models") or core.models(rel, bits))
+        if modelled:
+            self.current = (off, bits)
+            val = core.mmio_read(rel, bits)
+            self.current = None
+            self.fallback.follow(False, bits, off, val)
+        else:
             self.unmodelled[addr if addr is not None else f"host+{off & 0xFFF:#05x}"] += 1
-            return self.fallback.read(off, bits)
-        val = core.mmio_read(rel, bits)
-        self.fallback.follow(False, bits, off, val)
-        return val
+            val = self.fallback.read(off, bits)
+        if self.tap is None:
+            return val
+        seen = self.tap.read(off, bits, val)
+        if modelled and seen != val and hasattr(core, "observed"):
+            core.observed(rel, bits, seen)
+        return seen
+
+    def source(self, *_):
+        """The fallback's value of the read a core is answering."""
+        return self.fallback.value(*self.current) if self.current else None
 
     def mmio_write(self, off, val, bits):
+        if self.tap is not None:
+            self.tap.write(off, val, bits)
         core, rel = self.core(self.backplane(off))
         if core is not None:
             core.mmio_write(rel, val, bits)
         self.fallback.write(off, val, bits)
 
+    def event(self, text):
+        if self.tap is not None:
+            self.tap.event(text)
+
+    def set_host(self, host):
+        self.host = host
+        for core in self.cores.values():
+            if hasattr(core, "set_host"):
+                core.set_host(host)
+
     def config_read(self, off, bits):
         return int.from_bytes(self.config[off:off + bits // 8], "little")
 
     def config_write(self, off, val, bits):
+        if self.tap is not None and hasattr(self.tap, "config_write"):
+            self.tap.config_write(off, val, bits)
         self.config[off:off + bits // 8] = val.to_bytes(bits // 8, "little")
 
     def advance(self, us):
+        if self.tap is not None and hasattr(self.tap, "advance"):
+            self.tap.advance(us)
         for core in self.cores.values():
             if hasattr(core, "advance"):
                 core.advance(us)
@@ -96,6 +138,10 @@ class Board:
         return any(core.irq() for core in self.cores.values() if hasattr(core, "irq"))
 
     def report(self, out, top=40):
+        for addr, core in sorted(self.cores.items()):
+            if hasattr(core, "report"):
+                out.write(f"core {addr:#010x}:\n")
+                core.report(out)
         n = sum(self.unmodelled.values())
         out.write(f"board: {n} reads of {len(self.unmodelled)} registers no core models, "
                   f"by backplane address:\n")

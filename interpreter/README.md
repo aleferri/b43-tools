@@ -194,10 +194,20 @@ reads and says when an interrupt is pending. The board is given by options
     T <us>                  time passes              -> K <irq>
     Q                       end                      -> K <irq>
 
+`dma.py` is the D11's 64-bit DMA engines: the descriptor rings in the host's
+memory, the transmit ones feeding the chip's TX FIFOs (`txe.py`); with
+`dma_fifos`, the chip has them at 0x200 and its XMITSTAT and interrupt bits
+follow them.
+
 `devices.py` models PHY and radio as register files plus behaviours (table
 ports, busy bits, status bits), chosen by PHY type and radio id; the table
 ports of N, HT, LP and LCN follow b43's and brcmsmac's accesses and the
-ucode's, not a capture. `devcheck.py`
+ucode's, not a capture. The LCN40's busy bits, the TX I/Q-LO calibration's
+and the PAPD's, are the HP 2230's capture's. A device with a source answers
+the host from it where it does not model a register, and `calibrated()`
+learns from a capture which bits and which table cells the hardware changes
+(on the HP 2230: 9 PHY registers, 196 cells of tables 0 and 24, 17 radio
+registers), so that the rest reads back as written. `devcheck.py`
 replays the PHY and radio accesses of a capture on them and counts the reads
 they predict right:
 
@@ -211,13 +221,22 @@ values in the capture's order, the D11's data ports keyed by the index last
 written. The board counts those reads by backplane address, which is what of
 the board is still to be modelled, and the replay counts how closely the
 driver retraces the capture. `boardd.py` serves the board to QEMU's
-`bcm-board` device (`../qemu/`), so that a driver in a guest runs on it:
+`bcm-board` device (`../qemu/`), so that a driver in a guest runs on it, and
+lets the cores reach the guest's memory, as the chip's DMA does:
 
     ./boardd.py --socket /tmp/board.sock --trace attach.txt --bar-size 0x8000
 
-No core is modelled yet: the board is the capture's. With wl 6.30.223.271 on
-the HP 2230's BCM43142 capture, wl attaches and brings the interface up on
-it, retracing the capture's first 61616 accesses but for 3394.
+With `--d11 ADDR --corerev N` the D11 core is the virtual chip, with its DMA,
+running the ucode the driver uploads; its PHY and radio are calibrated on the
+capture and answer from it what they do not model. With wl 6.30.223.271 on
+the HP 2230's BCM43142 capture (`--d11 0x18001000 --corerev 33`), wl brings
+its interface up and, asked for a scan, queues 22 probe requests on FIFO 3,
+which ucode33_lcn40 sends and reports; wl reclaims them on their TX status.
+The capture alone ends at the interface's up: wl's first MAC suspend after
+it waits on MI_MACSSPNDD, which a replay cannot give. The PSM runs at 8
+instructions per microsecond (`--psm-mhz`): wl sets HOSTF3 bit 12, which
+keeps the ucode's main loop from napping, and at 80 the interpreter cannot
+keep up.
 
 `lockstep.py` co-simulates a host op stream with the ucode as one machine:
 the PSM starts at PC 0 on PSM_RUN and runs `--cycles` instructions after

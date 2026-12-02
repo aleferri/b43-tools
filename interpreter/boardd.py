@@ -23,11 +23,23 @@ hex, every reply with the level of the board's interrupt line:
     T <us>                  time passes             -> K <irq>
     Q                       end                     -> K <irq>
 
-No core is modelled yet: the reads are a capture's, replayed (replay.py).
---host-core is the backplane address of the host core behind BAR0 0x2000.
+Before its reply the board may master the bus with requests of its own,
+which the device answers at once, bytes as two hex digits each:
+
+    M <addr> <len>          read guest memory       -> D <bytes>
+    S <addr> <bytes>        write guest memory      -> A
+
+The reads are a capture's, replayed (replay.py), but those of the cores the
+options model: with --d11 the D11 core at that backplane address, the
+virtual chip (vchip.py) of core revision --corerev with its DMA engines,
+PHY_VER and MACCONTROL as the capture first reads them; its PHY and radio
+(devices.py) answer from the capture where it shows the hardware changing
+what was written, and what they do not model. --host-core is the backplane address of the host core behind
+BAR0 0x2000.
 
     boardd.py --socket PATH --trace MMIOTRACE [--host-core ADDR]
-              [--bar-size N] [--pcie-gen 1|2] [--report FILE]
+              [--bar-size N] [--pcie-gen 1|2] [--d11 ADDR --corerev N]
+              [--report FILE]
 """
 
 import argparse
@@ -36,10 +48,89 @@ import socket
 import sys
 
 import board
+import core
+import devices
 import replay
+import vchip
+
+PHY_VER, MACCONTROL = 0x3E0, 0x120
+# The bit the driver sets in the radio's address to read it, by PHY type:
+# brcmsmac's RADIO_2064_READ_OFF on the LCN, the HP 2230's capture on the LCN40.
+RADIO_READ_FLAG = {0x08: 0x200, 0x0A: 0x200}
+TX_ENGINE = (20, 10, 30)        # vchip's TX engine delays, as vchipd's tests
+NAP_US = 100.0
+DMA_FIFOS = 6
+
+
+class Host:
+    """The guest's memory, through the device that forwards the board."""
+
+    def __init__(self, rx, tx):
+        self.rx, self.tx = rx, tx
+
+    def read(self, addr, n):
+        self.tx.write(f"M {addr:x} {n:x}\n")
+        self.tx.flush()
+        reply = self.rx.readline().split()
+        if not reply or reply[0] != "D":
+            raise SystemExit(f"boardd: bad reply to a memory read: {reply!r}")
+        return bytes.fromhex(reply[1]) if len(reply) > 1 else b""
+
+    def write(self, addr, data):
+        self.tx.write(f"S {addr:x} {bytes(data).hex()}\n")
+        self.tx.flush()
+        reply = self.rx.readline().split()
+        if reply != ["A"]:
+            raise SystemExit(f"boardd: bad reply to a memory write: {reply!r}")
+
+
+def first_read(rp, off, bits):
+    """The capture's first read of a register outside the data ports."""
+    q = rp.queues.get((bits, off, None))
+    return q[0] if q else 0
+
+
+def make_board(args, fallback):
+    """The board of the options. The D11 core is the virtual chip, with DMA,
+    its PHY and radio answering the host from the capture for what they do
+    not model."""
+    b = board.Board(fallback, args.host_core, args.pcie_gen)
+    if args.d11 is None:
+        return b
+    phy_ver = first_read(fallback, PHY_VER, 16)
+    phy_type = phy_ver >> 8 & 0xF
+    read_flag = RADIO_READ_FLAG.get(phy_type, 0)
+    phy = devices.calibrated(lambda: devices.phy_device(phy_type),
+                             fallback.port_accesses("phy"))
+    radio = devices.calibrated(lambda: devices.radio_device(None),
+                               fallback.port_accesses("radio", read_flag))
+    phy.source = radio.source = b.source
+    chip = vchip.Chip([], core.for_corerev(args.corerev), {"phy": phy, "radio": radio},
+                      tx=TX_ENGINE, mhz=args.psm_mhz, phy_version=phy_ver,
+                      skip_time_waits=True, nap_us=NAP_US, access_us=args.access_us,
+                      dma_fifos=DMA_FIFOS, event=b.event, radio_read_flag=read_flag)
+    chip.macctl = first_read(fallback, MACCONTROL, 32)
+    b.cores[args.d11] = chip
+    return b
+
+
+def add_options(ap):
+    ap.add_argument("--host-core", type=lambda x: int(x, 0))
+    ap.add_argument("--bar-size", type=lambda x: int(x, 0), default=0x4000)
+    ap.add_argument("--pcie-gen", type=int, choices=(1, 2), default=1)
+    ap.add_argument("--d11", type=lambda x: int(x, 0),
+                    help="the D11 core's backplane address: model it")
+    ap.add_argument("--corerev", type=int, help="the D11 core's revision")
+    ap.add_argument("--psm-mhz", type=float, default=8.0,
+                    help="PSM instructions per microsecond, a model (default 8: the "
+                    "ucode's main loop runs without a nap while the driver sets "
+                    "HOSTF3 bit 12, and at 80 the interpreter cannot keep up)")
+    ap.add_argument("--access-us", type=float, default=0.5,
+                    help="time an access to the D11 takes, in microseconds (default 0.5)")
 
 
 def serve(b, rx, tx):
+    b.set_host(Host(rx, tx))
     for line in rx:
         req = line.split()
         if not req:
@@ -69,14 +160,14 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--socket", required=True)
     ap.add_argument("--trace", required=True, help="the board's mmiotrace")
-    ap.add_argument("--host-core", type=lambda x: int(x, 0))
-    ap.add_argument("--bar-size", type=lambda x: int(x, 0), default=0x4000)
-    ap.add_argument("--pcie-gen", type=int, choices=(1, 2), default=1)
+    add_options(ap)
     ap.add_argument("--report")
     args = ap.parse_args()
+    if args.d11 is not None and args.corerev is None:
+        ap.error("--d11 needs --corerev")
 
     fallback = replay.Replay(replay.mmiotrace(args.trace, args.bar_size))
-    b = board.Board(fallback, args.host_core, args.pcie_gen)
+    b = make_board(args, fallback)
 
     if os.path.exists(args.socket):
         os.unlink(args.socket)

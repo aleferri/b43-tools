@@ -16,7 +16,9 @@ core.py profile, PHY and radio only as devices (RegisterFile, devices.py)
 with what the board gives them: the PHY version word, the radio's identity
 registers, and the way to them only as the profile's protocols (buses.py).
 
-Host MMIO, as b43 uses it:
+Host MMIO, as b43 uses it (radio_read_flag, the bit the driver sets in the
+radio's address to read it, 0x200 on the LCN and LCN40 radios, is not part
+of the address):
   0x160/0x164/0x166  object window. Control word routing << 16 | offset in
                      32-bit cells; 32-bit data access moves a cell, 16-bit
                      ones its low half (0x164) or high half (0x166); AUTOINC
@@ -36,7 +38,17 @@ Host MMIO, as b43 uses it:
                      MACCMD bits and raises IRQ bits by writing them.
   0x180/0x184        TSF; 0x188/0x18C beacon interval (us << 6) and first TBTT.
   0x400 + 2n         SPR n; the profile's host_regs act on host accesses.
+  0x170/0x174        XMITSTAT_0/1: the TX status the ucode reported (txe.py),
+                     a read of 0x174 taking it off the queue; 0 with none.
+With dma, the DMA engines (dma.py) at 0x200..0x2FF and the FIFOs' interrupt
+registers from 0x20 move frames between the host's rings, in the memory of
+set_host()'s host, and the TX FIFOs, and the ucode's pushes (rxe.py) to the
+receive ring of FIFO 0; GEN_IRQ_REASON then reads bit 15
+(DMAINT) while a FIFO's interrupt is pending, and bit 29 (TFS) while a TX
+status is queued.
 Any other register reads back what was written; reads of it are counted.
+models() tells the registers the chip answers on its own from those it only
+reads back, for a board that has something better for them (board.py).
 
 Initvals go through the MMIO when the ucode first raises MAC_SUSPENDED after
 PSM_RUN, as brcms_b_coreinit writes them.
@@ -66,6 +78,10 @@ caps the nap in their place (vchipd: 100 us; the stock driver sees
 MAC_SUSPENDED within about 20 us of a MAC disable on vd625).
 
 With mhz F the TSF advances one microsecond every F instructions (a model).
+Each host access lets access_us pass first, so that the ucode runs between
+them as on the chip, where an access over the bus takes about that long.
+event(text), if given, sees each DMA descriptor (dma.py) and each frame the
+TX engine hands to the PHY: "AIR fifo bytes".
 settle() runs the PSM until idle: back at a (pc, call stack, carry, raised
 conditions) with no net change and no read since of the TSF or of a device
 waiting on a timer. wait() and advance()
@@ -76,6 +92,7 @@ advance() does not run an idle PSM again until the host writes.
 import struct
 
 import buses
+import dma
 import psmlib
 import rxe
 import txe
@@ -110,6 +127,9 @@ SPR_TX_SEND40, TX_BEACON40 = 0x320, 0x8000  # (a queued frame is 0x8001)
 SPR_TX_PHYCTL1 = 0x08A          # the PHY control word 1 in use: sub-band in bits 2:0
 SHM_CHANSPEC = 0xA0 // 2        # B43_SHM_SH_CHAN, the primary's sub-band in bits 10:8
 IRQ_MAC_SUSPENDED = 0x0001
+IRQ_DMAINT, IRQ_TFS = 1 << 15, 1 << 29
+XMITSTAT_0, XMITSTAT_1 = 0x170, 0x174
+XMITSTAT = (XMITSTAT_0, XMITSTAT_1)
 HOSTF_WORDS = (0x05E >> 1, 0x060 >> 1, 0x062 >> 1, 0x078 >> 1, 0x0D4 >> 1)
 OBJADDR, OBJDATA, OBJDATA_HI = 0x160, 0x164, 0x166
 OBJ_UCODE, OBJ_SHARED, OBJ_SCRATCH, OBJ_HW, OBJ_RCMTA = range(5)
@@ -118,6 +138,9 @@ RAM_CONTROL, RAM_DATA = 0x130, 0x134
 RADIO24_CONTROL, RADIO24_DATA = 0x3D8, 0x3DA
 RADIO_CONTROL, RADIO_DATA_HIGH, RADIO_DATA_LOW = 0x3F6, 0x3F8, 0x3FA
 PHY_CONTROL, PHY_DATA = 0x3FC, 0x3FE
+MODELLED = {OBJADDR, OBJDATA, OBJDATA_HI, MACCTL, MACCMD, IRQ_REASON, IRQ_MASK,
+            RAM_CONTROL, MMIO_PHY_VER, PHY_CONTROL, PHY_DATA, RADIO_CONTROL,
+            RADIO24_CONTROL, RADIO_DATA_LOW, RADIO24_DATA, RADIO_DATA_HIGH}
 SCRATCH_REGS = 64
 
 B43_IV_OFFSET_MASK, B43_IV_32BIT = 0x7FFF, 0x8000
@@ -205,6 +228,12 @@ class RegisterFile:
         return dict(self.regs)
 
 
+def host_read(dev, addr):
+    """A host read of a device: its host_read() where it has one, which may
+    answer from what it knows of the board, else its read()."""
+    return dev.host_read(addr) if hasattr(dev, "host_read") else dev.read(addr)
+
+
 class Recorder:
     """Events of the chip, for an observer."""
 
@@ -230,7 +259,7 @@ class Recorder:
 class Chip:
     def __init__(self, prog, hw, devices=None, inits=None, tx=None, mhz=None,
                  recorder=None, phy_version=None, skip_time_waits=False, nap_us=None,
-                 bus_latency=0):
+                 bus_latency=0, access_us=0, dma_fifos=0, event=None, radio_read_flag=0):
         self.prog = prog
         self.hw = hw
         self.devices = {name: RegisterFile(name) for name in
@@ -308,6 +337,95 @@ class Chip:
             self.watched |= set(txe.WATCHED40)
         self.watched |= {rxe.SPR_RXE_FIFOCTL1, rxe.SPR_RXE_LOOKUP40, rxe.SPR_RXE_MARK}
         self.crypto = None              # crypto.CryptoEngine, opt-in: enable_crypto()
+        self.access_us = access_us
+        self.event = event
+        self.radio_read_flag = radio_read_flag
+        self.dma = dma.Dma(None, dma_fifos, self.txe.tx_frame, self.dma_descriptor) \
+            if dma_fifos else None
+        self.reported = 0               # frames of txe.sent given to event
+        self.delivered = 0              # pushes of rxe.fifo given to the DMA
+
+    def set_host(self, host):
+        """The memory the DMA engines reach: host.read(addr, n),
+        host.write(addr, data)."""
+        if self.dma is not None:
+            self.dma.host = host
+
+    def dma_descriptor(self, fifo, rx, index, ctrl1, ctrl2, data):
+        if self.event:
+            self.event(f"DMA {'rx' if rx else 'tx'} {fifo} {index} {ctrl1:08x} "
+                       f"{ctrl2:08x} {data.hex() or '-'}")
+
+    def dma_service(self):
+        """The frames sent to event, the ucode's pushes to the RX DMA."""
+        sent = self.txe.sent
+        while self.reported < len(sent):
+            fifo, data = sent[self.reported][1:3]
+            self.reported += 1
+            if self.event:
+                self.event(f"AIR {fifo} {bytes(data).hex() or '-'}")
+        pushed = self.rxe.fifo
+        while self.dma is not None and self.delivered < len(pushed):
+            p = pushed[self.delivered]
+            self.delivered += 1
+            self.dma.rx_frame(0, p.rxhdr + bytes(2 if p.pad else 0) + p.data)
+
+    def hw_irq(self):
+        """The GEN_IRQ_REASON bits the hardware outside the ucode holds."""
+        if self.dma is None:
+            return 0
+        return (IRQ_DMAINT if self.dma.pending() else 0) | \
+            (IRQ_TFS if self.txe.status else 0)
+
+    def irq(self):
+        """GEN_IRQ_REASON & IRQ_MASK: the interrupt line is up while not 0."""
+        spr = self.m.spr
+        return self.irq_reason() & \
+            (spr.get(SPR_IRQMASK_LO, 0) | spr.get(SPR_IRQMASK_HI, 0) << 16)
+
+    def report(self, out):
+        w = out.write
+        w(f"corerev {self.hw.corerev}, {self.hw.isa.NAME}, {len(self.prog)} instructions uploaded\n")
+        w(f"PSM {'stopped: ' + self.stopped if self.stopped else 'running' if self.running else 'halted'}, "
+          f"pc {self.m.pc:#06x}, {self.steps} steps, TSF {self.tsf() if self.mhz else 0} us"
+          f"{', napping' if self.napping else ''}\n")
+        w(f"UCODEREV {self.m.shm[0]:#06x} PATCH {self.m.shm[1]:#06x}\n")
+        w(f"MACCONTROL {self.macctl:#010x}, GEN_IRQ_REASON {self.irq_reason():#010x}, "
+          f"TX frames queued {sum(len(q) for q in self.txe.fifos)}, sent {len(self.txe.sent)}, "
+          f"statuses queued {len(self.txe.status)}\n")
+        if self.dma is not None:
+            w(f"RX frames dropped for want of a buffer {self.dma.dropped}\n")
+        w("MMIO registers read without a model (offset: reads):\n")
+        for off, n in sorted(self.unmodelled.items()):
+            w(f"  {off:#06x}: {n}\n")
+
+    def irq_reason(self):
+        """GEN_IRQ_REASON, the ucode's bits and the hardware's."""
+        spr = self.m.spr
+        return spr.get(SPR_IRQ_LO, 0) | spr.get(SPR_IRQ_HI, 0) << 16 | self.hw_irq()
+
+    def observed(self, off, bits, val):
+        """What the host read, where the board changed it: the devices behind
+        the data ports hold it."""
+        if off == PHY_DATA:
+            self.phy.observe(self.phy_addr, val)
+        elif off in (RADIO_DATA_LOW, RADIO24_DATA):
+            self.radio.observe(self.radio_addr & ~self.radio_read_flag, val)
+
+    def models(self, off, bits):
+        """Whether the chip answers a read of off on its own, rather than
+        reading back what was written: the registers it has a meaning for
+        and the SPRs that have a value."""
+        if off in MODELLED or (self.dma is not None and (self.dma.handles(off) or
+                                                         off in XMITSTAT)):
+            return True
+        if self.mhz and off in (TSF_TIMERLOW, TSF_TIMERHIGH):
+            return True
+        if off >= IHR_BASE:
+            n = (off - IHR_BASE) >> 1
+            sprs = (n, n + 1)[:2 if bits == 32 else 1]
+            return all(k in self.m.spr or (self.mhz and k in TSF_SPRS) for k in sprs)
+        return False
 
     def enable_crypto(self, pad_rule=None):
         """The corerev 40+ RX crypto engine model (crypto.py): CCMP frames
@@ -424,8 +542,13 @@ class Chip:
 
     def mmio_write(self, off, val, bits):
         """A host write to the D11 core's registers."""
+        if self.access_us:
+            self.advance(self.access_us)
         self.poke()
-        if off == OBJADDR:
+        if self.dma is not None and self.dma.handles(off):
+            self.dma.write(off, val)
+            self.dma_service()
+        elif off == OBJADDR:
             self.objaddr = val & 0xFFFFFFFF
         elif off in (OBJDATA, OBJDATA_HI):
             self.obj_access(off, bits, val)
@@ -446,7 +569,9 @@ class Chip:
             self.radio_addr = val & 0xFFFF
         elif off in (RADIO_DATA_LOW, RADIO24_DATA):
             self.radio.write(self.radio_addr, val)
-        elif off in (MACCMD, IRQ_REASON, IRQ_MASK, TSF_CFPREP, TSF_CFPSTART,
+        elif off == IRQ_REASON:
+            self.host_reg_write(off, val & ~self.hw_irq(), bits)
+        elif off in (MACCMD, IRQ_MASK, TSF_CFPREP, TSF_CFPSTART,
                      TSF_TIMERLOW, TSF_TIMERHIGH) or off >= IHR_BASE:
             self.host_reg_write(off, val, bits)
         else:
@@ -454,7 +579,17 @@ class Chip:
 
     def mmio_read(self, off, bits):
         """A host read of the D11 core's registers."""
+        if self.access_us:
+            self.advance(self.access_us)
         spr = self.m.spr
+        if self.dma is not None:
+            if self.dma.handles(off):
+                return self.dma.read(off)
+            if off == XMITSTAT_0:
+                return self.txe.status[0].words[0] if self.txe.status else 0
+            if off == XMITSTAT_1:
+                st = self.txe.pop_status()
+                return st.words[1] if st else 0
         if off == OBJADDR:
             return self.objaddr
         if off in (OBJDATA, OBJDATA_HI):
@@ -464,7 +599,7 @@ class Chip:
         if off == MACCMD:
             return spr.get(SPR_MAC_CMD, 0)
         if off == IRQ_REASON:
-            return spr.get(SPR_IRQ_LO, 0) | spr.get(SPR_IRQ_HI, 0) << 16
+            return self.irq_reason()
         if off == IRQ_MASK:
             return spr.get(SPR_IRQMASK_LO, 0) | spr.get(SPR_IRQMASK_HI, 0) << 16
         if off == RAM_CONTROL:
@@ -474,13 +609,13 @@ class Chip:
         if off == PHY_CONTROL:
             return self.phy_addr
         if off == PHY_DATA:
-            return self.phy.read(self.phy_addr)
+            return host_read(self.phy, self.phy_addr)
         if off in (RADIO_CONTROL, RADIO24_CONTROL):
             return self.radio_addr
         if off in (RADIO_DATA_LOW, RADIO24_DATA):
-            return self.radio.read(self.radio_addr) & 0xFFFF
+            return host_read(self.radio, self.radio_addr & ~self.radio_read_flag) & 0xFFFF
         if off == RADIO_DATA_HIGH:
-            return self.radio.read(self.radio_addr) >> 16 & 0xFFFF
+            return host_read(self.radio, self.radio_addr & ~self.radio_read_flag) >> 16 & 0xFFFF
         if self.mhz and off in (TSF_TIMERLOW, TSF_TIMERHIGH):
             return self.tsf() >> (0 if off == TSF_TIMERLOW else 32) & 0xFFFFFFFF
         if off >= IHR_BASE:
@@ -948,6 +1083,7 @@ class Chip:
             self.clock = max(self.clock, int(due) + 1)
             self.quiet = False
         self.clock = max(self.clock, end)
+        self.dma_service()
 
     def wait(self, us, max_steps):
         """Let `us` microseconds of TSF pass. The ucode runs; while it is idle
