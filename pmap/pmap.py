@@ -36,8 +36,11 @@ or more of boardx.py's --set, INPUT=VALUE or INPUT=VALUE@READS, each a run
 of its own.
 
 An output is a register the driver writes: PHY addr, RAD addr, SHM addr
-(the object window's index), MMIO off/bits. It changed when the sequence
-of values written to it differs from the baseline's.
+(the object window's index), MMIO off/bits, CFG off/bits. It changed when
+the sequence of values written to it differs from the baseline's. With
+--d11 the board models the D11 core, and the DMA's descriptors and frames
+are outputs too (parse_log()); --scan has the guest ask wl for a scan, so
+that it transmits.
 
     pmap.py QEMU TRACES BOARD [-j JOBS] [--per-read N] [--only REGEX]
 
@@ -70,6 +73,7 @@ import threading
 import time
 
 from boardx import parse_reads
+import dma
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -77,9 +81,29 @@ DATA = {0x3FE: "phy", 0x3FA: "radio", 0x3F8: "radio", 0x3DA: "radio",
         0x164: "obj", 0x166: "obj"}
 INDEX = {0x3FC: "phy", 0x3F6: "radio", 0x3D8: "radio", 0x160: "obj"}
 
+DMA_SOF, DMA_EOF = dma.CTRL1_SOF, dma.CTRL1_EOF
+
+
+def dma_register(off):
+    """The ring (BAR0 offset of its registers) and the register of a DMA
+    engine's offset, or None."""
+    if not dma.DMA_BASE <= off <= dma.DMA_END:
+        return None
+    rel = (off - dma.DMA_BASE) % dma.DMA_STRIDE
+    base = off - rel % dma.RX_OFFSET
+    return base, rel % dma.RX_OFFSET
+
 CMDLINE = ("console=ttyS0 panic=-1 loglevel=4 nokaslr page_alloc.shuffle=0 "
-           "randomize_kstack_offset=off WAIT=0")
+           "randomize_kstack_offset=off")
 DONE = "== done"
+
+
+def frame_outputs(outputs, name, data):
+    """A frame's bytes as outputs, one per 16-bit little-endian word:
+    NAME +OFFSET."""
+    for off in range(0, len(data) - 1, 2):
+        outputs.setdefault(f"{name} +{off:#05x}", []).append(
+            data[off] | data[off + 1] << 8)
 
 
 def parse_log(path):
@@ -87,17 +111,50 @@ def parse_log(path):
     values written in order) and the polls (input key -> the numbers of its
     reads in one) of a boardx.py log, and the order of the reads ((input
     key, number) of each). A poll is a register read twice or more in a
-    row, with nothing else in between."""
+    row, with nothing else in between. The board's DMA and the frames it
+    sends are outputs too: TXD/RXD FIFO ctrl1|ctrl2 of each descriptor, and
+    each word of a frame, TX FIFO (what the driver queued, from start to
+    end of frame) and AIR FIFO (what the chip sent). The DMA's ring
+    addresses, the guest's, are none, and a ring's pointer is the index of
+    its descriptor."""
     reads, outputs, polls, order = {}, {}, {}, []
     index = {}
     last, run = None, []
     pidx = ridx = oidx = 0
+    frames = {}
+    ring_lo = {}
     with open(path) as f:
         for line in f:
-            if line[0] == "#":
+            if line[0] in "#T":
+                continue
+            if line.startswith("DMA "):
+                _, way, fifo, _idx, c1, c2, data = line.split()
+                c1, c2 = int(c1, 16), int(c2, 16)
+                name = f"{'RXD' if way == 'rx' else 'TXD'}{fifo}"
+                outputs.setdefault(f"{name} ctrl1", []).append(c1)
+                outputs.setdefault(f"{name} ctrl2", []).append(c2)
+                if way == "tx":
+                    buf = frames.setdefault(fifo, bytearray())
+                    if c1 & DMA_SOF:
+                        buf.clear()
+                    buf += bytes.fromhex(data) if data != "-" else b""
+                    if c1 & DMA_EOF:
+                        frame_outputs(outputs, f"TX{fifo}", buf)
+                        buf.clear()
+                last = None
+                continue
+            if line.startswith("AIR "):
+                _, fifo, data = line.split()
+                frame_outputs(outputs, f"AIR{fifo}",
+                              bytes.fromhex(data) if data != "-" else b"")
+                last = None
                 continue
             op, off, val = line.split()
             bits, off, val = int(op[1:]), int(off, 16), int(val, 16)
+            if op[0] == "P":
+                outputs.setdefault(f"CFG {off:#04x}/{bits}", []).append(val)
+                last = None
+                continue
             if op[0] == "R":
                 kind = DATA.get(off)
                 key = (f"{kind}:{index.get(kind, 0):#x}" if kind
@@ -114,6 +171,14 @@ def parse_log(path):
                 continue
             if off in INDEX:
                 index[INDEX[off]] = val
+            ring = dma_register(off)
+            if ring and ring[1] in (dma.ADDR_LO, dma.ADDR_HI):
+                if ring[1] == dma.ADDR_LO:
+                    ring_lo[ring[0]] = val
+                last = None
+                continue
+            if ring and ring[1] == dma.POINTER:
+                val = ((val - ring_lo.get(ring[0], 0)) & dma.PTR_MASK) // dma.DESC_SIZE
             if off == 0x3FC and bits == 32:
                 out = f"PHY {val & 0xffff:#06x}"
                 val >>= 16
@@ -270,6 +335,8 @@ class Runner:
                              "--log", log, "--report", os.path.join(d, "report.txt")]
         for s in sets:
             cmd += ["--set", s]
+        if self.args.d11 is not None:
+            cmd += ["--d11", f"{self.args.d11:#x}", "--corerev", str(self.args.corerev)]
         bd = subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
                               stderr=open(os.path.join(d, "boardx.err"), "w"))
         for _ in range(200):
@@ -281,7 +348,7 @@ class Runner:
             "-no-reboot"]
         q += ["-enable-kvm"] if self.args.kvm else ["-icount", "shift=0,sleep=off"]
         q += ["-kernel", self.args.kernel, "-initrd", self.args.initrd,
-              "-append", CMDLINE,
+              "-append", f"{CMDLINE} WAIT={self.args.wait:g} SCAN={int(self.args.scan)}",
               "-device", f"bcm-board,socket={sock},bar-size={self.args.bar_size:#x},"
               f"{self.args.device}"]
         status = "ok"
@@ -459,18 +526,24 @@ def board_trace(traces, board):
     return found[0]
 
 
-def board_device(trace):
-    """bcm-board's IDs from wl-revinfo.txt in the trace's board directory,
-    the PCI revision the chip's."""
+def revinfo(trace):
+    """wl-revinfo.txt in the trace's board directory, or None."""
     d = os.path.dirname(trace)
     while d and d != os.path.dirname(d):
         f = os.path.join(d, "wl-revinfo.txt")
         if os.path.exists(f):
-            info = dict(line.split()[:2] for line in open(f) if len(line.split()) >= 2)
-            return (f"device-id={info['deviceid']},subsys-vendor={info['boardvendor']},"
-                    f"subsys-id={info['boardid']},revision={info['chiprev']}")
+            return dict(line.split()[:2] for line in open(f) if len(line.split()) >= 2)
         d = os.path.dirname(d)
-    sys.exit(f"pmap: no wl-revinfo.txt above {trace}: give --device")
+    return None
+
+
+def board_device(trace):
+    """bcm-board's IDs from wl-revinfo.txt, the PCI revision the chip's."""
+    info = revinfo(trace)
+    if info is None:
+        sys.exit(f"pmap: no wl-revinfo.txt above {trace}: give --device")
+    return (f"device-id={info['deviceid']},subsys-vendor={info['boardvendor']},"
+            f"subsys-id={info['boardid']},revision={info['chiprev']}")
 
 
 def open_trace(path):
@@ -551,6 +624,15 @@ def main():
     ap.add_argument("--kernel", help="the guest's kernel (default: build-guest.sh's)")
     ap.add_argument("--initrd", help="the guest's initramfs (default: build-guest.sh's)")
     ap.add_argument("--device", help="bcm-board's IDs (default: wl-revinfo.txt's)")
+    ap.add_argument("--d11", type=lambda x: int(x, 0), metavar="ADDR",
+                    help="model the D11 core at this backplane address (boardd.py's "
+                    "virtual chip, its revision wl-revinfo.txt's corerev or --corerev)")
+    ap.add_argument("--corerev", type=lambda x: int(x, 0))
+    ap.add_argument("--scan", action="store_true",
+                    help="the guest asks wl for a scan once its interface is up, "
+                    "so that it transmits (a guest of build-guest.sh with wscan)")
+    ap.add_argument("--wait", type=float,
+                    help="seconds the guest waits before it stops (default 0, 2 with --scan)")
     ap.add_argument("--out", help="default: map-BOARD")
     ap.add_argument("--work", help="the runs' directories (default: a temporary one)")
     ap.add_argument("--baselines", type=int, default=3)
@@ -589,15 +671,25 @@ def main():
         ap.error("--sets names its runs: no --per-read, --only, --from, --to, "
                  "--reads, --spread or --polls")
     args.out_given = args.out is not None
+    if args.wait is None:
+        args.wait = 2 if args.scan else 0
 
     args.trace = board_trace(args.traces, args.board)
     args.device = args.device or board_device(args.trace)
+    if args.d11 is not None and args.corerev is None:
+        info = revinfo(args.trace)
+        if info is None:
+            sys.exit("pmap: --d11 without wl-revinfo.txt: give --corerev")
+        args.corerev = int(info["corerev"], 0)
     args.bar_size = bar_size(args.trace)
     args.out = args.out or "map-" + re.sub(r"\.txt(\.gz)?$", "",
                                            args.board.strip(os.sep)).replace(os.sep, "-")
     if args.polls and not args.out_given:
         args.out += "-polls"
     args.kernel, args.initrd = guest(args)
+    if args.scan and b"bin/wscan" not in gzip.open(args.initrd).read():
+        sys.exit(f"pmap: {args.initrd} has no wscan: build-guest.sh builds it, "
+                 f"delete {cache_dir('guest')} or give --initrd")
     args.bios = firmware(args)
     print(f"pmap: {args.trace}, {args.device}, BAR0 {args.bar_size:#x}, "
           f"out {args.out}", flush=True)

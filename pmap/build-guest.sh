@@ -1,15 +1,17 @@
 #!/bin/sh
 # Builds the guest pmap.py boots: Ubuntu noble's 6.8.0-151 kernel, and an
 # initramfs with busybox, cfg80211 and the Broadcom STA driver (wl.ko, from
-# broadcom-sta-dkms) that loads wl and brings its interface up. Everything
+# broadcom-sta-dkms) that loads wl and brings its interface up, then with
+# SCAN=1 on the kernel's command line asks it for a scan (wscan.c). Everything
 # comes from archive.ubuntu.com; wl.ko is built against the kernel's
-# headers with the host's gcc (CC, HOSTCC).
+# headers with the host's gcc (CC, HOSTCC), wscan statically.
 #
 #   build-guest.sh OUTDIR    -> OUTDIR/vmlinuz, OUTDIR/initrd.gz
 #
 # Needs curl, dpkg-deb (or ar + tar), zstd, cpio, gzip, make, gcc.
 set -eu
 OUT=$(mkdir -p "$1" && cd "$1" && pwd)
+HERE=$(cd "$(dirname "$0")" && pwd)
 KVER=6.8.0-151
 MIRROR=http://archive.ubuntu.com/ubuntu
 W=$(mktemp -d)
@@ -50,6 +52,7 @@ cp "$(find root -name busybox -type f | head -1)" "$I/bin/busybox"
 for a in sh mount insmod ip sleep cat echo poweroff ls dmesg; do
 	ln -sf busybox "$I/bin/$a"
 done
+"${CC:-gcc}" -static -Os -o "$I/bin/wscan" "$HERE/wscan.c"
 zstd -dqf "$(find root/lib/modules -name cfg80211.ko.zst)" -o "$I/lib/modules/cfg80211.ko"
 cp wl/wl.ko "$I/lib/modules/"
 cat >"$I/init" <<'EOF'
@@ -66,6 +69,10 @@ for n in /sys/class/net/*; do
 	[ "$n" = lo ] && continue
 	echo "== up $n"
 	ip link set "$n" up
+	if [ "${SCAN:-0}" = 1 ]; then
+		echo "== scan $n"
+		wscan "$n"
+	fi
 done
 sleep "${WAIT:-5}"
 echo "== done"

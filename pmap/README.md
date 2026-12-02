@@ -16,8 +16,21 @@ same distance on either side, one from 5/2 of it and one below 2/5 of it, so
 37, 43, 101 and 13 for a register that reads 40.
 
 An output is a register the driver writes: `PHY addr`,
-`RAD addr`, `SHM idx+half/bits`, `MMIO off/bits`; it changed when the
-sequence of values written to it differs from the baseline's.
+`RAD addr`, `SHM idx+half/bits`, `MMIO off/bits`, `CFG off/bits` (the
+vendor configuration registers); it changed when the sequence of values
+written to it differs from the baseline's. A DMA ring's address is not one,
+it is the guest's, and its pointer is the index of the descriptor.
+
+With `--d11 ADDR` the board models the D11 core at that backplane address,
+`boardd.py`'s virtual chip with its DMA (its revision `wl-revinfo.txt`'s
+corerev, or `--corerev`), and what the driver puts in the DMA rings is an
+output too: `TXD/RXD fifo ctrl1|ctrl2` of each descriptor the chip takes
+(transmit) or the driver posts (receive), each 16-bit word of a frame the
+driver queues, `TXn +off` (TX header and frame), and of what the chip sends,
+`AIRn +off` (PLCP and frame). `--scan` has the guest ask wl for a scan once
+its interface is up, so that it transmits its probe requests, and waits
+`--wait` seconds (default 2) before it stops; the guest needs build-guest.sh's
+`wscan`.
 
 ## What it needs
 
@@ -34,6 +47,8 @@ sequence of values written to it differs from the baseline's.
 ```sh
 ./pmap.py QEMU TRACES BOARD -j JOBS
 ./pmap.py qemu-system-x86_64 ../../b43-next-traces bcm43142-rev1/hp-2230 -j 16
+./pmap.py qemu-system-x86_64 ../../b43-next-traces bcm43142-rev1/hp-2230 -j 16 \
+    --d11 0x18001000 --scan
 ```
 
 BOARD is a board's directory in TRACES, whose trace is its `mmio-attach`
@@ -42,7 +57,8 @@ the PCI one), or a trace itself; BAR0's size is the trace's first mapping's.
 The results go to `map-BOARD` (`--out`). The guest is built once by
 `build-guest.sh` from Ubuntu noble's packages (kernel 6.8.0-151,
 `broadcom-sta-dkms`, `busybox-static`) into `~/.cache/b43-pmap/guest`;
-`--kernel` and `--initrd` take another.
+`--kernel` and `--initrd` take another. A guest built before `wscan` has to
+be built again for `--scan`: delete the cache.
 
 QEMU's firmware (`bios-256k.bin`, `linuxboot_dma.bin`, `kvmvapic.bin`), for
 a build without its own, is the system's where it has it
@@ -82,7 +98,8 @@ register whose reads change all together has its values around its first
 read's; one read with values that differ, as the RC calibration's code (0,
 0x700, 0x700, 0x708), wants `--per-read`, which takes each read's.
 
-A run is one boot, about 15 s under TCG and 480 MB; on the HP 2230's capture
+A run is one boot, about 15 s under TCG and 480 MB (about 80 s with `--d11
+--scan` on the HP 2230, most of it the ucode); on the HP 2230's capture
 the baseline reads 663 registers, so 2580 runs out of their polls, 45
 minutes on 16 jobs, and 204 in them. With `--per-read 8` there are 7424. A
 second invocation with the same `--out` runs only what is not in `map.jsonl`

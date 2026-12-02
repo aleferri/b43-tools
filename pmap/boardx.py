@@ -2,7 +2,12 @@
 """b43-tools' boardd.py with an access log and reads overridden.
 
     boardx.py --socket S --trace MMIOTRACE --log FILE [--report FILE]
-              [--set INPUT=VAL[@READS] ...]
+              [--set INPUT=VAL[@READS] ...] [boardd.py's board options]
+
+The log has a line per access, R or W, its bits, BAR0 offset and value, in
+hex, and what the board's cores report: a descriptor the DMA takes or is
+given (DMA tx|rx FIFO INDEX CTRL1 CTRL2 BYTES), a frame handed to the PHY
+(AIR FIFO BYTES).
 
 INPUT is a register as replay.py keys its reads: phy:IDX, radio:IDX, obj:IDX
 (the data port's index) or mmio8|16|32:OFF (any other BAR0 offset). @N
@@ -14,13 +19,13 @@ of one of its words changes the CRC in its last word as well.
 """
 import argparse
 import os
+import signal
 import socket
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))), "interpreter"))
 
-import board
 import boardd
 import replay
 
@@ -64,9 +69,12 @@ def input_key(off, bits, index):
     return f"mmio{bits}:{off:#x}"
 
 
-class Logged(replay.Replay):
-    def __init__(self, accesses, log, sets):
-        super().__init__(accesses)
+class Logged:
+    """The board's tap: every access and event in the log, reads changed as
+    the sets say."""
+
+    def __init__(self, rp, log, sets):
+        self.rp = rp
         self.log = log
         self.sets = sets
         self.seen = {}
@@ -75,7 +83,7 @@ class Logged(replay.Replay):
     def srom_crc_sets(self, sets):
         """(input key, value) of the SROM's last word with the CRC its words
         have once sets change their first read, None if they change none."""
-        found = find_srom(self.queues)
+        found = find_srom(self.rp.queues)
         if not found:
             return None
         base, words = found
@@ -89,9 +97,8 @@ class Logged(replay.Replay):
         last = (words[-1] & 0xff) | srom_crc(new) << 8
         return f"mmio16:{base + 2 * (len(words) - 1):#x}", last
 
-    def read(self, off, bits):
-        val = super().read(off, bits)
-        key = input_key(off, bits, self.index)
+    def read(self, off, bits, val):
+        key = input_key(off, bits, self.rp.index)
         n = self.seen[key] = self.seen.get(key, 0) + 1
         if self.srom_last and key == self.srom_last[0]:
             self.log.write(f"# srom crc {key} read {n}: {val:#x} -> {self.srom_last[1]:#x}\n")
@@ -105,7 +112,15 @@ class Logged(replay.Replay):
 
     def write(self, off, val, bits):
         self.log.write(f"W{bits} {off:04x} {val:x}\n")
-        super().write(off, val, bits)
+
+    def event(self, text):
+        self.log.write(text + "\n")
+
+    def config_write(self, off, val, bits):
+        self.log.write(f"P{bits} {off:04x} {val:x}\n")
+
+    def advance(self, us):
+        self.log.write(f"T {us:x}\n")
 
 
 def parse_reads(spec):
@@ -131,13 +146,17 @@ def main():
     ap.add_argument("--trace", required=True)
     ap.add_argument("--log", required=True)
     ap.add_argument("--report")
-    ap.add_argument("--bar-size", type=lambda x: int(x, 0), default=0x4000)
     ap.add_argument("--set", action="append", default=[], type=parse_set)
+    boardd.add_options(ap)
     args = ap.parse_args()
+    if args.d11 is not None and args.corerev is None:
+        ap.error("--d11 needs --corerev")
 
     log = open(args.log, "w", buffering=1 << 20)
-    rp = Logged(replay.mmiotrace(args.trace, args.bar_size), log, args.set)
-    b = board.Board(rp)
+    rp = replay.Replay(replay.mmiotrace(args.trace, args.bar_size))
+    b = boardd.make_board(args, rp)
+    b.tap = Logged(rp, log, args.set)
+    signal.signal(signal.SIGUSR1, lambda *_: b.report(sys.stderr))
     if os.path.exists(args.socket):
         os.unlink(args.socket)
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -154,6 +173,7 @@ def main():
         if args.report:
             with open(args.report, "w") as out:
                 rp.report(out)
+                b.report(out)
 
 
 if __name__ == "__main__":
