@@ -27,5 +27,6 @@ from unpacking the EDK2 images, which the `+ds` tarball does not have.
         device-id=0x4365,subsys-vendor=0x103c,subsys-id=0x2230,revision=1,\
         bar-size=0x8000
 
-`tick-us` (default 1000) is how much virtual time passes before the board is
-told, between accesses or on a timer while the guest waits.
+The board is told how much virtual time has passed before an access, once
+it is `sync-us` or more (default 1), and on a timer every `tick-us` (default
+1000) while the guest waits.

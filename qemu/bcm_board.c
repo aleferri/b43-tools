@@ -21,9 +21,10 @@
  *   M <addr> <len>          read guest memory  -> D <bytes>
  *   S <addr> <bytes>        write guest memory -> A
  *
- * Numbers in hex, bytes as two hex digits each, in memory order. Time goes before an access when tick-us of virtual time
- * have passed since the last T, and on a timer every tick-us, so that the
- * board runs while the guest waits for its interrupt.
+ * Numbers in hex, bytes as two hex digits each, in memory order. Time goes
+ * before an access when sync-us of virtual time have passed since the last
+ * T, and on a timer every tick-us, so that the board runs while the guest
+ * waits for its interrupt.
  *
  *   -device bcm-board,socket=board.sock,device-id=0x4365,
  *           subsys-vendor=0x103c,subsys-id=0x2230,revision=1,bar-size=0x8000
@@ -58,6 +59,7 @@ struct BcmBoardState {
     uint8_t revision;
     uint32_t bar_size;
     uint32_t tick_us;
+    uint32_t sync_us;
 
     FILE *rx, *tx;
     char *line;
@@ -154,11 +156,11 @@ static uint32_t board_request(BcmBoardState *s, const char *fmt, ...)
     return val;
 }
 
-static void board_time(BcmBoardState *s)
+static void board_time(BcmBoardState *s, uint32_t min_us)
 {
     int64_t now = qemu_clock_get_us(QEMU_CLOCK_VIRTUAL);
 
-    if (now - s->last_us >= s->tick_us) {
+    if (now - s->last_us >= min_us) {
         board_request(s, "T %" PRIx64 "\n", now - s->last_us);
         s->last_us = now;
     }
@@ -168,7 +170,7 @@ static void board_tick(void *opaque)
 {
     BcmBoardState *s = opaque;
 
-    board_time(s);
+    board_time(s, s->tick_us);
     timer_mod(s->tick, qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) + s->tick_us);
 }
 
@@ -176,7 +178,7 @@ static uint64_t bar0_read(void *opaque, hwaddr addr, unsigned size)
 {
     BcmBoardState *s = opaque;
 
-    board_time(s);
+    board_time(s, s->sync_us);
     return board_request(s, "R %" HWADDR_PRIx " %x\n", addr, size * 8);
 }
 
@@ -184,7 +186,7 @@ static void bar0_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
 {
     BcmBoardState *s = opaque;
 
-    board_time(s);
+    board_time(s, s->sync_us);
     board_request(s, "W %" HWADDR_PRIx " %" PRIx64 " %x\n", addr, val,
                   size * 8);
 }
@@ -277,6 +279,7 @@ static Property board_props[] = {
     DEFINE_PROP_UINT8("revision", BcmBoardState, revision, 1),
     DEFINE_PROP_UINT32("bar-size", BcmBoardState, bar_size, 0x4000),
     DEFINE_PROP_UINT32("tick-us", BcmBoardState, tick_us, 1000),
+    DEFINE_PROP_UINT32("sync-us", BcmBoardState, sync_us, 1),
     DEFINE_PROP_END_OF_LIST(),
 };
 
