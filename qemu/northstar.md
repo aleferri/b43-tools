@@ -2,8 +2,8 @@
 
 DD-WRT's own kernel and `wl` 7.14.164.18, the driver the R6400 captures come
 from, on a QEMU model of the BCM4708 with the virtual 4331 behind PCIe 0:
-`wl` attaches, loads its ucode into the virtual chip and brings the
-interface up, and what it writes can be read off `boardx.py`'s log.
+`wl` attaches, loads its ucode into the virtual chip and starts an AP as
+the captures do, and what it writes can be read off `boardx.py`'s log.
 
 Sources read: DD-WRT `src/linux/universal/linux-4.4` (GitHub `mirror/dd-wrt`,
 2026-12-03), `.config_northstar_smp`, `arch/arm/mach-brcm-hnd`,
@@ -21,14 +21,15 @@ Sources read: DD-WRT `src/linux/universal/linux-4.4` (GitHub `mirror/dd-wrt`,
 - `insmod wl.ko`: the attach scans the 4331's EROM, measures the ILP clock
   on the PMU timer, reads SROM and OTP (zeros, as on the v2) and the SROM
   variables from the nvram, and makes `eth0`.
-- `ifconfig eth0 up` (`wl up`): ucode 0x03a0/0x2716 uploaded and run by the
-  virtual chip, the R6400's `ucoderev 0x3a02716`; the HT-PHY init, its
+- The captures' steps (`cold-attach.sh`) on wl's ioctls, from `init.c`:
+  `ap 1`, `bw_cap 2g 3` for 40 MHz, `chanspec`, `up`, `ssid`, `bss up`, 10 s
+  of beaconing. `up` uploads ucode 0x03a0/0x2716, which the virtual chip
+  runs, the R6400's `ucoderev 0x3a02716`; the HT-PHY init, its
   calibrations and the TX power control setup.
 - On the R6400 v2's nvram it writes table 8's TSSI vmid 0x32 and TXPCTL_N
   0x0496 -> 0x0396, the v2 capture's values.
 
-Not there yet: `wl ap`, `chanspec`, `ssid` and `bss up` (the guest has no
-`wl` tool), the board's interrupt during traffic.
+Not there yet: the board's interrupt during traffic.
 
 ## Pieces
 
@@ -111,14 +112,17 @@ source.
     # QEMU with the board: README.md
     export DDWRT=.../src/linux/universal/linux-4.4 QEMU=.../qemu-system-arm
     northstar/build.sh OUT
-    northstar/nvram.sh OUT v2 r6400v2-nvram-radios.txt \
+    northstar/nvram.sh OUT v2 r6400v2-nvram-radios.txt qemu_chanspec=6 \
         boardrev=0x1601 boardtype=0x0646 pci/1/1/macaddr=02:00:00:43:31:01
     northstar/wmt2mmiotrace.py attach-2g6-20.bin 0x08000000 0x4000 > attach.mmiotrace
     northstar/run.sh OUT/zImage.v2 RUN attach.mmiotrace --chip 4331
     northstar/phylog.py RUN/access.log --tables 8 --regs 0x1e8
 
 `run.sh` serves the board with `pmap/boardx.py`, so `--set` overrides reads
-as there. A run to the end of `wl up` takes about a minute.
+as there. `init.c` takes the chanspec from the nvram's `qemu_chanspec` (6,
+6l, 11u; 6 without it) and marks each step in the log with a read of BAR0
+0x3f00 + 4 * step (1 `ap` to 8 done). A run to the end of `bss up` takes
+under a minute.
 
 The capture gives what the models leave: the R6400 v2's attach captures
 (`cold-attach.sh`) start with the trap armed, after the EROM scan, which the
@@ -143,6 +147,44 @@ TXPCTL_N is 0x0496 then 0x0396 for all of them. 3 and 13 are the R6400 v1's
 and v2's, as their captures show. `extpagain2g` 1 (the v1's; the v2 has 0)
 with range 13 does not change them.
 
+## What changes wl's writes
+
+`variants.sh` runs `init.c` once per nvram variant, `wlops.py` takes the
+PHY, radio, table, shared memory and D11 writes of each step and
+`wldiff.py` compares them with a base run. Two runs of the same nvram give
+the same writes; the same nvram one byte longer changes shared 0x14f0 only,
+which `wldiff.py` leaves out. On the R6400 v2's nvram, channel 6, 20 MHz,
+one variable changed at a time (2026-12-04):
+
+| Changes wl's writes | What |
+|---|---|
+| `boardflags` bit 5 | host flags 1 bit 10 |
+| `boardflags` bit 12 (EXTLNA), `elna2g` (0, 1, 3 against 2) | RX gain setup: 0x280/0x283, 0x40d, 0x410/0x411, 0x424, tables 0, 1, 0x28, table 7 0x106-0x108 |
+| `boardflags2` bit 3 | host flags 3, GPIO control |
+| `boardflags2` bit 7 | D11 0x028 |
+| `boardflags2` bit 14 | host flags 4 bit 6 cleared |
+| `boardflags2` bit 20 (ANAPACTRL 2G) | table 7 0x010-0x015 and 0x090, PHY 0x828 |
+| `antswitch` | host flags 3, shared 0x00c6/0x00c8 |
+| `cckbw202gpo`, `legofdmbw202gpo` | the rate blocks' power offsets; the CCK ones EXTNPHYCTL too (the beacon's 1 Mbit/s) |
+| `maxp2ga0`-`2` | that core's target power |
+| `pa2gw0a0`-`pa2gw2a2` | that core's power table (0x1a-0x1c) |
+| `rxchain` | the RX cores' state (0x245, 0x801, 0x0b0, AFE overrides) |
+| `txchain` | TX core table, PHY control words 0 of the ucode's frames, EXTNPHYCTL |
+| `tssipos2g` | TXPCTL_IDLE_TSSI bit 14 |
+| `temps_period` | when the temperature is read |
+| `ccode`/`regrev` | target power and rate offsets |
+| `pdetrange2g` | table 8, above |
+
+None of the other bits of `boardflags` and of `boardflags2` 0-23 does, nor
+`aa2g`, `ag0`-`ag2`, `antswctl2g`, `extpagain2g`, `triso2g`, `rpcal2g`,
+`rxgainerr2ga*`, `phycal_tempdelta`, `tempoffset`, `tempthresh`,
+`temps_hysteresis`, `eu_edthresh1g`, `mcs32po`, `mcsbw202gpo`, `mcsbw402gpo`,
+the `*ul2gpo`, `legofdm40duppo`; nor, absent from the nvram, `itt2ga0`/`1`,
+`noiselvl2ga0`, `txpid2ga0`, `tssifloor2g`, `sar2g`, `ed_thresh2g`,
+`epagain2g`, `pdgain2g`, `tworangetssi2g`, `elnabypass2g`. Rate offsets show
+only where the ucode's own frames carry them; a frame's own are in its TX
+header, which this does not see.
+
 ## Values from boot logs
 
 DD-WRT's kernel prints what it derives from the clock registers; the model
@@ -162,8 +204,6 @@ Sources: DD-WRT forum, "Possible Bricked R6300v2"
 
 ## Open
 
-- A `wl` tool in the initramfs, to run `ap`, `chanspec`, `ssid` and
-  `bss up` as the captures do.
 - The secondary CPU: the mask ROM page holds what the kernel writes, nothing
   runs a holding pen; `-smp 1` until then.
 - QEMU's `guest_errors` log fills with `gic_dist_writeb: Bad offset` once
