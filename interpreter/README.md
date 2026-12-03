@@ -238,6 +238,14 @@ instructions per microsecond (`--psm-mhz`): wl sets HOSTF3 bit 12, which
 keeps the ucode's main loop from napping, and at 80 the interpreter cannot
 keep up.
 
+With `--chip 4331` the board has the 4331's backplane (`backplane.py`): its
+EROM, ChipCommon with the PMU, the wrappers and the PCIe core's indirect
+ports, the D11 at 0x18001000 as the virtual chip (corerev 29), and the rest
+from the capture. A driver can attach to it from the chip id on, which an
+attach capture does not hold when its trap is armed after the probe's first
+reads: DD-WRT's wl 7.14.164.18 on the R6400 v2's attach capture attaches and
+brings its interface up on ucode29 (`../qemu/northstar.md`).
+
 `lockstep.py` co-simulates a host op stream with the ucode as one machine:
 the PSM starts at PC 0 on PSM_RUN and runs `--cycles` instructions after
 every host operation, over shared memory and an IHR register file the

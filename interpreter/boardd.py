@@ -35,9 +35,11 @@ virtual chip (vchip.py) of core revision --corerev with its DMA engines,
 PHY_VER and MACCONTROL as the capture first reads them; its PHY and radio
 (devices.py) answer from the capture where it shows the hardware changing
 what was written, and what they do not model. --host-core is the backplane address of the host core behind
-BAR0 0x2000.
+BAR0 0x2000. With --chip the board has that chip's backplane (backplane.py):
+its EROM, ChipCommon and PMU, wrappers and PCIe core, and the chip's host
+core and D11 where the options give none.
 
-    boardd.py --socket PATH --trace MMIOTRACE [--host-core ADDR]
+    boardd.py --socket PATH --trace MMIOTRACE [--chip NAME] [--host-core ADDR]
               [--bar-size N] [--pcie-gen 1|2] [--d11 ADDR --corerev N]
               [--report FILE]
 """
@@ -47,6 +49,7 @@ import os
 import socket
 import sys
 
+import backplane
 import board
 import core
 import devices
@@ -94,7 +97,15 @@ def make_board(args, fallback):
     """The board of the options. The D11 core is the virtual chip, with DMA,
     its PHY and radio answering the host from the capture for what they do
     not model."""
+    if args.chip is not None:
+        chip = backplane.CHIPS[args.chip]
+        if args.host_core is None:
+            args.host_core = chip["host"]
+        if args.d11 is None:
+            args.d11, args.corerev = chip["d11"]
     b = board.Board(fallback, args.host_core, args.pcie_gen)
+    if args.chip is not None:
+        b.cores.update(backplane.cores(args.chip))
     if args.d11 is None:
         return b
     phy_ver = first_read(fallback, PHY_VER, 16)
@@ -110,11 +121,13 @@ def make_board(args, fallback):
                       skip_time_waits=True, nap_us=NAP_US, access_us=args.access_us,
                       dma_fifos=DMA_FIFOS, event=b.event, radio_read_flag=read_flag)
     chip.macctl = first_read(fallback, MACCONTROL, 32)
-    b.cores[args.d11] = chip
+    b.cores[args.d11] = chip if args.chip is None else backplane.ClockControl(chip)
     return b
 
 
 def add_options(ap):
+    ap.add_argument("--chip", choices=sorted(backplane.CHIPS),
+                    help="model the chip's backplane")
     ap.add_argument("--host-core", type=lambda x: int(x, 0))
     ap.add_argument("--bar-size", type=lambda x: int(x, 0), default=0x4000)
     ap.add_argument("--pcie-gen", type=int, choices=(1, 2), default=1)
