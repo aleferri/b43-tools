@@ -132,6 +132,16 @@ Hardware read from the ucode
   TX_COUNT up to corerev 30 (OpenFWWF: "select TX_Count bytes from template
   ram, put into serializer and generate EOF"); SPR 0x320 with bit 15 on 40
   and 42. Each generation writes only its own.
+- PHY control words on the HT-PHY (wl 6.30.223.271's ucode29_mimo, 832.127;
+  `phyctl.py`): the TX header's words 0 and 1 go to SPR 0x86 and 0x8A
+  (0x02B8, 0x02B9). From the TX core table, SHM words 0x374-0x378 (CCK,
+  OFDM, then one to three streams), the entry's bits 7:0 replace bits 13:6
+  of word 0, the core mask, and its bits 12:8 bits 14:10 of word 1, the
+  spatial expansion (0x0ED2-0x0ED4; ucode26_mimo 0x0E1D-0x0E1F). For its
+  own frames with SHM word 0x29 at 7 (HT) word 1 is the bandwidth and, in
+  bits 8:3, word 0x0A of the rate block (0x078D, 0x13AC), where the N-PHY
+  branch puts the mode and the coding; word 0 takes the same value in bits
+  15:10 (0x0EC8), of which the core mask leaves bits 15:14.
 
 
 Not modelled, or not known

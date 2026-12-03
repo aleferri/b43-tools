@@ -387,6 +387,17 @@ the frame with an ACK:
 
     ./txframe.py fw/b43 ucode30_mimo capture.txt --index 3 --ack
 
+`phyctl.py` shows the PHY control words a pre-AC ucode sends a frame with,
+SPR 0x86 and 0x8A from the frame's start to its launch: a data frame queued
+with b43-next's format 598 TX header and the words given (`tx`), or the ACK
+of a frame received (`ack`, `--po` the power offset in its rate block). SHM
+words go in with `--shm`; the HT ucode with the TX core table wl writes on
+the R6400 v1:
+
+    ./phyctl.py fw/b43 ucode29_mimo tx --word0 0x01c2 --word1 0x007a \
+        --shm 0x374=0x0207 --shm 0x375=0x0207 --shm 0x376=0x0207 \
+        --shm 0x377=0x0307 --shm 0x378=0x0007
+
 `ucode_init.py` runs just the version-stamp prologue and dumps the shared
 memory the ucode writes (UCODEREV/PATCH/...); `extcond_scan.py` lists, named via
 `cond.py`, the jext/jnext conditions a blob tests:
