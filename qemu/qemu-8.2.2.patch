@@ -1,3 +1,34 @@
+diff -ruN a/hw/arm/Kconfig b/hw/arm/Kconfig
+--- a/hw/arm/Kconfig
++++ b/hw/arm/Kconfig
+@@ -67,6 +67,16 @@
+     select USB_EHCI_SYSBUS
+     select OR_IRQ
+ 
++config BCM4708
++    bool
++    default y
++    depends on TCG && ARM
++    select A9MPCORE
++    select PL310 # L2 cache controller
++    select SERIAL
++    select UNIMP
++    select BCM4708_PCIE
++
+ config HIGHBANK
+     bool
+     default y
+diff -ruN a/hw/arm/meson.build b/hw/arm/meson.build
+--- a/hw/arm/meson.build
++++ b/hw/arm/meson.build
+@@ -4,6 +4,7 @@
+ arm_ss.add(when: 'CONFIG_ACPI', if_true: files('virt-acpi-build.c'))
+ arm_ss.add(when: 'CONFIG_DIGIC', if_true: files('digic_boards.c'))
+ arm_ss.add(when: 'CONFIG_EMCRAFT_SF2', if_true: files('msf2-som.c'))
++arm_ss.add(when: 'CONFIG_BCM4708', if_true: files('bcm4708.c'))
+ arm_ss.add(when: 'CONFIG_HIGHBANK', if_true: files('highbank.c'))
+ arm_ss.add(when: 'CONFIG_INTEGRATOR', if_true: files('integratorcp.c'))
+ arm_ss.add(when: 'CONFIG_MAINSTONE', if_true: files('mainstone.c'))
 diff -ruN a/hw/misc/Kconfig b/hw/misc/Kconfig
 --- a/hw/misc/Kconfig
 +++ b/hw/misc/Kconfig
@@ -20,6 +51,31 @@ diff -ruN a/hw/misc/meson.build b/hw/misc/meson.build
  system_ss.add(when: 'CONFIG_FW_CFG_DMA', if_true: files('vmcoreinfo.c'))
  system_ss.add(when: 'CONFIG_ISA_DEBUG', if_true: files('debugexit.c'))
  system_ss.add(when: 'CONFIG_ISA_TESTDEV', if_true: files('pc-testdev.c'))
+diff -ruN a/hw/pci-host/Kconfig b/hw/pci-host/Kconfig
+--- a/hw/pci-host/Kconfig
++++ b/hw/pci-host/Kconfig
+@@ -11,6 +11,11 @@
+     select PCI
+     select OR_IRQ
+ 
++config BCM4708_PCIE
++    bool
++    select PCI
++    select PCI_EXPRESS
++
+ config GRACKLE_PCI
+     select PCI
+     bool
+diff -ruN a/hw/pci-host/meson.build b/hw/pci-host/meson.build
+--- a/hw/pci-host/meson.build
++++ b/hw/pci-host/meson.build
+@@ -1,5 +1,6 @@
+ pci_ss = ss.source_set()
+ pci_ss.add(when: 'CONFIG_PAM', if_true: files('pam.c'))
++pci_ss.add(when: 'CONFIG_BCM4708_PCIE', if_true: files('bcm4708_pcie.c'))
+ pci_ss.add(when: 'CONFIG_PCI_BONITO', if_true: files('bonito.c'))
+ pci_ss.add(when: 'CONFIG_GT64120', if_true: files('gt64120.c'))
+ pci_ss.add(when: 'CONFIG_PCI_EXPRESS_DESIGNWARE', if_true: files('designware.c'))
 diff -ruN a/meson.build b/meson.build
 --- a/meson.build
 +++ b/meson.build

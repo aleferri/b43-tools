@@ -14,13 +14,19 @@ It is for QEMU 8.2.2, Ubuntu's source (`qemu_8.2.2+ds.orig.tar.xz`):
     tar xf qemu_8.2.2+ds.orig.tar.xz && cd qemu-8.2.2
     patch -p1 < qemu-8.2.2.patch
     cp bcm_board.c hw/misc/
+    cp bcm4708.c hw/arm/
+    cp bcm4708_pcie.c hw/pci-host/
+    cp bcm4708_pcie.h include/hw/pci-host/
     mkdir build && cd build
-    ../configure --target-list=x86_64-softmmu --enable-fdt=system \
+    ../configure --target-list=x86_64-softmmu,arm-softmmu --enable-fdt=system \
         --disable-install-blobs
-    ninja qemu-system-x86_64
+    ninja qemu-system-x86_64 qemu-system-arm
 
-The patch adds the device's Kconfig and meson entries, and keeps the build
-from unpacking the EDK2 images, which the `+ds` tarball does not have.
+The patch adds the Kconfig and meson entries of the device and of the
+`bcm4708` machine, and keeps the build from unpacking the EDK2 images, which
+the `+ds` tarball does not have. `bcm4708` is a Broadcom Northstar SoC with
+its three PCIe hosts, on which DD-WRT's kernel and `wl` drive a board behind
+PCIe 0 (`bus=pcie0`): `northstar.md` and `northstar/`.
 
     ./boardd.py --socket /tmp/board.sock --trace attach.txt --bar-size 0x8000 &
     qemu-system-x86_64 ... -device bcm-board,socket=/tmp/board.sock,\
