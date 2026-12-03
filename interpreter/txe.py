@@ -337,7 +337,8 @@ AC_TXH_LEN = 128                # b43_txhdr_ac, the offload header included
 AIFS_US = 16 + 2 * 9            # SIFS and AIFSN 2 short slots; no backoff modelled
 COND_TX_NOW = 0x20
 TXE40_AUX_MODE, TXE40_AUX_BLOCK = 0x00E0, 0x00C0  # 0x0060 from the initvals sends
-WATCHED40 = (SPR_TXE40_FIFO, SPR_TXE40_CMD, SPR_TXSTAT40_CMD, SPR_TXSTAT40_DATA, SPR_TXE40_SEND,
+TXE40_CTL_QUEUED = 0x0C01      # TXE0_CTL bits of a queued frame's contention (0x4C1D)
+WATCHED40 = (SPR_TXE0_CTL, SPR_TXE40_FIFO, SPR_TXE40_CMD, SPR_TXSTAT40_CMD, SPR_TXSTAT40_DATA, SPR_TXE40_SEND,
              SPR_TXE40_LENCALC, SPR_WEP_CTL)
 
 
@@ -383,6 +384,15 @@ class TxEngine40(TxEngine):
         self.acked = 0              # the MPDUs the last block ack update acknowledged, a bitmap
         self.tried = 0              # the MPDUs in flight at the last consume
         self.frame_read = False     # a read of the frame being sent (TXE40_SENDING) issued, not yet sent
+        self.tx_now = None          # the hand-over's COND_TX_NOW still pending, as queued in chip.pending
+        self.withdrawn = False      # the handed-over frame's TX_NOW withdrawn by a TXE0_CTL bit 0 clear
+
+    def contend(self):
+        """AIFS, then COND_TX_NOW for the frame handed over."""
+        c = self.chip
+        self.tx_now = (c.steps + AIFS_US * c.mhz, COND_TX_NOW)
+        c.pending.append(self.tx_now)
+        self.withdrawn = False
 
     def publish(self):
         spr = self.chip.m.spr
@@ -424,7 +434,25 @@ class TxEngine40(TxEngine):
                 aux = spr.get(SPR_TXE0_AUX, 0)
                 if c.tx and c.mhz and spr.get(SPR_TXE0_CTL, 0) & 1 \
                         and aux & TXE40_AUX_MODE != TXE40_AUX_BLOCK:
-                    c.pending.append((c.steps + AIFS_US * c.mhz, COND_TX_NOW))
+                    self.contend()
+            return
+        if n == SPR_TXE0_CTL:
+            # bit 0 is the handed-over frame's contention: cleared before its
+            # TX_NOW, the frame waits for good (the RT-AC56U, a test ucode
+            # whose TX_DONE after an ACK sent meanwhile writes TXE0_CTL 0:
+            # 1035 frames whose wait saw an encrypted frame arrive, none sent
+            # until handed over again); the queued value 0x4C1D written back
+            # at that TX_DONE, such frames were sent. Other values with bit 0
+            # (0x4021, a response's) are not taken as the frame's contention:
+            # not observed
+            if not value & 1:
+                if self.tx_now in c.pending:
+                    c.pending.remove(self.tx_now)
+                    self.withdrawn = True
+                    self.log.append((c.clock, "TXE0_CTL bit 0 cleared: the handed-over frame's TX_NOW withdrawn"))
+                self.tx_now = None
+            elif self.withdrawn and value & TXE40_CTL_QUEUED == TXE40_CTL_QUEUED and c.tx and c.mhz:
+                self.contend()
             return
         if n == SPR_TXE40_LENCALC:
             if value & 1:
