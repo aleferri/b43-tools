@@ -138,6 +138,16 @@ Status `ok` is a run whose guest got to its end; `timeout` (`--timeout`,
 default 300 s), `panic` and `nodone` are left out of `outputs.tsv`. A value
 that a poll never accepts can time a run out.
 
+## One boot
+
+`boot.sh QEMU MMIOTRACE DEVICE DIR [boardx.py options]` boots the guest
+once on the board, with `boardx.py`'s `--set`, `--d11` and `--hold` as
+given (several `--set` in one boot, where `--sets` makes a run of each),
+into `DIR/access.log`; `SCAN=1` has it scan. `acc2mmiotrace.py` writes an
+access log as an mmiotrace of BAR0, which b43-next-trace-tools' `mmio2ops`
+decodes as a capture: b43-next's `test/phy_lcn/vboard.sh` scores b43 that
+way on the CQ57's capture with its SROM changed.
+
 ## Limits
 
 The replay keys an MMIO register by its BAR0 offset, not by its backplane
