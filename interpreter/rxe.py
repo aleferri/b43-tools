@@ -157,9 +157,10 @@ From corerev 40 the ucode needs more:
     as the routers' headers show it does with the wildcard BSSID, and tests
     0x62 for frames from the DS.
   - PHY register 0x143 bits 12..15, read at the PLCP (0x07FA): the 20 MHz
-    sub-bands the frame came on, all four here (`subbands`). A hypothesis:
-    ucode42 keeps a probe request only if they include the chanspec's
-    control sub-band (SHM 0x50, 0x0A84).
+    sub-bands the frame came on (`subbands`: the control one for a legacy
+    or HT frame, all four for VHT). ucode42 answers a frame at the bandwidth
+    they span. A hypothesis: ucode42 keeps a probe request only if they
+    include the chanspec's control sub-band (SHM 0x50, 0x0A84).
   - SPR 0x240, cleared at the PLCP, once the MAC header of a data or
     management frame is in the RX buffer: bit 0, bits 1..6 the header's
     length in bytes, bit 8 if it is 2 bytes short of a multiple of 4.
@@ -318,7 +319,7 @@ class RxFrame:
     ftype: int = None           # corerev 40+: SPR_RXE_ENCODING bits 10..12
     rcm: tuple = None           # corerev 40+: the RCM conditions, else from the AMT
     conds: tuple = ()           # more conditions the frame holds from its PLCP on
-    subbands: int = 0xF         # corerev 40+: the 20 MHz sub-bands it came on
+    subbands: int = None        # corerev 40+: the 20 MHz sub-bands it came on (default: all four for VHT, the control one else)
     behind: tuple = ()          # A-MPDU: the MPDUs after this one (MPDU and FCS each)
     member: bool = False        # an A-MPDU member after the first: no PLCP event
     eof: bool = None            # corerev 40+: a VHT PPDU of one MPDU: its delimiter's EOF (True: an S-MPDU), None: as a frame alone
@@ -526,7 +527,11 @@ class RxEngine:
                 spr[SPR_RXE_ENCODING] = spr[SPR_RXE_ENCODING] & ~0x1C00 | \
                     ((f.ftype if f.ftype is not None else int(f.ofdm)) << 10)
             if c.hw.corerev >= 40:
-                v = c.phy.read(PHY_RXSUBBANDS40) & 0x0FFF | (f.subbands & 0xF) << 12
+                # A legacy / HT frame comes on the control sub-band (the lowest under the default chanspec 0xE02A), a VHT
+                # one here on all four: ucode42 (784.2) answers at the bandwidth they span (its response's PHY control word 0
+                # bits 14-15: 0x00C5 / 0x40C5 / 0x80C5 for 0x1 / 0x3 / 0xF with the RT-AC56U's SHM), as the chip does
+                sb = f.subbands if f.subbands is not None else (0xF if f.ftype == 3 else 0x1)
+                v = c.phy.read(PHY_RXSUBBANDS40) & 0x0FFF | (sb & 0xF) << 12
                 if self.phy143_chip:
                     # BCM4352 under 784.2, 5 GHz ch 36 HT20: 0x2C26 for an HT frame, 0x2C25 for OFDM
                     v = PHY143_CHIP.get(f.ftype if f.ftype is not None else int(f.ofdm), v)
