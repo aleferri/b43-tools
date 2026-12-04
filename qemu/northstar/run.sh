@@ -5,6 +5,9 @@
 #
 #   run.sh ZIMAGE DIR MMIOTRACE [boardd options]
 #
+# DEVID is the PCI device ID, 0x4332 (2.4 GHz) by default; 0x4331 makes the
+# chip dual band, 0x4333 5 GHz only.
+#
 # Virtual time runs on instructions (-icount, sleep=off): while the guest
 # waits for the board's answer no time passes, so the board never has to
 # make up for the time it took. TIMEOUT (seconds, default 900) ends it.
@@ -16,7 +19,7 @@ ZIMAGE=$1 DIR=$2 TRACE=$3
 shift 3
 mkdir -p "$DIR"
 SOCK=$DIR/board.sock
-BOARD=device-id=0x4332,subsys-vendor=0x14e4,subsys-id=0x0646,revision=2
+BOARD=device-id=${DEVID:-0x4332},subsys-vendor=0x14e4,subsys-id=0x0646,revision=2
 BOARD=$BOARD,bar-size=0x4000
 rm -f "$SOCK"
 

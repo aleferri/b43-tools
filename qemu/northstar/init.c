@@ -3,10 +3,11 @@
  * (cold-attach.sh) on wl's ioctls: insmod wl.ko, ap 1, bw_cap 2g 3 for a
  * 40 MHz chanspec, chanspec, up, ssid, bss up, then 10 s of beaconing.
  *
- * The chanspec is the nvram's qemu_chanspec, as wl takes it (6, 6l, 11u),
- * 6 without it. Before each step after insmod, once wl has enabled the
- * device, init reads BAR0 0x3f00 + 4 * N (ChipCommon's ID space), which
- * marks step N in the board's access log:
+ * The chanspec is the nvram's qemu_chanspec, as wl takes it (6, 6l, 11u;
+ * channels above 14 on 5 GHz, which needs run.sh's DEVID=0x4331), 6 without
+ * it. Before each step after insmod, once wl has enabled the device, init
+ * reads BAR0 0x3f00 + 4 * N (ChipCommon's ID space), which marks step N in
+ * the board's access log:
  *   1 ap, 2 bw_cap, 3 chanspec, 4 up, 5 ssid, 6 bss up, 7 beaconing, 8 done.
  */
 #include <errno.h>
@@ -34,7 +35,9 @@
 #define WLC_SET_SSID	26
 #define WLC_SET_AP	118
 #define WLC_SET_VAR	263
+#define WLC_BAND_5G	1
 #define WLC_BAND_2G	2
+#define WL_CHANSPEC_BAND_5G	0xc000
 #define WL_CHANSPEC_BW_20	0x1000
 #define WL_CHANSPEC_BW_40	0x1800
 #define WL_CHANSPEC_CTL_SB_U	0x0100
@@ -172,13 +175,14 @@ static uint32_t chanspec(const char *s, int *bw40)
 {
 	char *end;
 	unsigned int ch = strtoul(s, &end, 10);
+	uint32_t band = ch > 14 ? WL_CHANSPEC_BAND_5G : 0;
 
 	*bw40 = *end == 'l' || *end == 'u';
 	if (*end == 'l')
-		return WL_CHANSPEC_BW_40 | (ch + 2);
+		return band | WL_CHANSPEC_BW_40 | (ch + 2);
 	if (*end == 'u')
-		return WL_CHANSPEC_BW_40 | WL_CHANSPEC_CTL_SB_U | (ch - 2);
-	return WL_CHANSPEC_BW_20 | ch;
+		return band | WL_CHANSPEC_BW_40 | WL_CHANSPEC_CTL_SB_U | (ch - 2);
+	return band | WL_CHANSPEC_BW_20 | ch;
 }
 
 int main(void)
@@ -199,6 +203,8 @@ int main(void)
 	if (!cs)
 		cs = "6";
 	spec = chanspec(cs, &bw40);
+	if (spec & WL_CHANSPEC_BAND_5G)
+		bwcap[0] = WLC_BAND_5G;
 	printf("chanspec %s (%#x)\n", cs, spec);
 
 	cat("/proc/bus/pci/devices");
