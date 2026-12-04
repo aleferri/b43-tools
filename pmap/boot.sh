@@ -9,7 +9,8 @@
 # (device-id=0x4727,subsys-vendor=0x103c,subsys-id=0x1795,revision=1);
 # BAR0's size is BAR (default 0x4000). SCAN=1 has the guest ask for a scan
 # (with --d11, so that the driver gets its frames out), WAIT is the seconds
-# it waits after the up (default 5), TIMEOUT the boot's (default 300).
+# it waits after the up (default 5), MPC=0 turns wl's minimum power
+# consumption off (its watchdog runs), TIMEOUT the boot's (default 300).
 #
 # The guest and QEMU's firmware are pmap.py's, in ~/.cache/b43-pmap (or
 # XDG_CACHE_HOME): build-guest.sh and fetch-firmware.sh fill it, as pmap.py
@@ -23,6 +24,11 @@ GUEST=${GUEST:-$CACHE/guest}
 BIOS=${BIOS:-$CACHE/firmware}
 BAR=${BAR:-0x4000}
 [ -e "$GUEST/vmlinuz" ] || "$HERE/build-guest.sh" "$GUEST" >&2
+if [ -n "${MPC:-}" ] &&
+	! zcat "$GUEST/initrd.gz" | cpio -t 2>/dev/null | grep -qx bin/wlvar; then
+	echo "boot.sh: $GUEST has no wlvar for MPC, build it again (build-guest.sh)" >&2
+	exit 2
+fi
 [ -e "$BIOS/bios-256k.bin" ] ||
 	"$HERE/fetch-firmware.sh" "$BIOS" bios-256k.bin linuxboot_dma.bin \
 		kvmvapic.bin >&2
@@ -41,7 +47,7 @@ done
 timeout "${TIMEOUT:-300}" $QEMU -L "$BIOS" -M pc -m 512 -nographic -vga none \
 	-nic none -no-reboot -icount shift=0,sleep=off \
 	-kernel "$GUEST/vmlinuz" -initrd "$GUEST/initrd.gz" \
-	-append "console=ttyS0 panic=-1 loglevel=4 nokaslr page_alloc.shuffle=0 randomize_kstack_offset=off WAIT=${WAIT:-5} SCAN=${SCAN:-0}" \
+	-append "console=ttyS0 panic=-1 loglevel=4 nokaslr page_alloc.shuffle=0 randomize_kstack_offset=off WAIT=${WAIT:-5} SCAN=${SCAN:-0}${MPC:+ MPC=$MPC}" \
 	-device "bcm-board,socket=$SOCK,bar-size=$BAR,$DEVICE" \
 	>"$DIR/console.log" 2>&1 || true
 wait

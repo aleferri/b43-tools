@@ -143,10 +143,14 @@ that a poll never accepts can time a run out.
 `boot.sh QEMU MMIOTRACE DEVICE DIR [boardx.py options]` boots the guest
 once on the board, with `boardx.py`'s `--set`, `--d11` and `--hold` as
 given (several `--set` in one boot, where `--sets` makes a run of each),
-into `DIR/access.log`; `SCAN=1` has it scan. `acc2mmiotrace.py` writes an
-access log as an mmiotrace of BAR0, which b43-next-trace-tools' `mmio2ops`
-decodes as a capture: b43-next's `test/phy_lcn/vboard.sh` scores b43 that
-way on the CQ57's capture with its SROM changed.
+into `DIR/access.log`; `SCAN=1` has it scan. `MPC=0` keeps the core up
+after the up (`wlvar` sets wl's `mpc`), so that wl's watchdog runs, its
+calibrations every 120 s included: with `WAIT=300` the BCM4313 makes two of
+them. A guest built before `wlvar` has to be built again (boot.sh stops
+on it). `acc2mmiotrace.py` writes an access log as an mmiotrace of BAR0,
+which b43-next-trace-tools' `mmio2ops` decodes as a capture: b43-next's
+`test/phy_lcn/vboard.sh` scores b43 that way on the CQ57's capture with
+its SROM changed.
 
 ## Limits
 

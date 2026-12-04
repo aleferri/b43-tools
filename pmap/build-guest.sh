@@ -4,7 +4,9 @@
 # broadcom-sta-dkms) that loads wl and brings its interface up, then with
 # SCAN=1 on the kernel's command line asks it for a scan (wscan.c). Everything
 # comes from archive.ubuntu.com; wl.ko is built against the kernel's
-# headers with the host's gcc (CC, HOSTCC), wscan statically.
+# headers with the host's gcc (CC, HOSTCC), wscan and wlvar statically. With
+# MPC=0 the guest turns wl's minimum power consumption off once it is up, so
+# that the core stays up and wl's watchdog runs without an association.
 #
 #   build-guest.sh OUTDIR    -> OUTDIR/vmlinuz, OUTDIR/initrd.gz
 #
@@ -41,6 +43,17 @@ done
 K=$W/root/usr/src/linux-headers-${KVER}-generic
 
 cp -r root/usr/src/broadcom-sta-6.30.223.271 wl
+# wl takes its private ioctl in ndo_do_ioctl, which kernels from 5.15 no
+# longer call for SIOCDEVPRIVATE: wlvar's goes through ndo_siocdevprivate
+sed -i 's/^\t\.ndo_do_ioctl = wl_ioctl$/&,\n\t.ndo_siocdevprivate = wl_siocdevprivate/' \
+	wl/src/wl/sys/wl_linux.c
+sed -i '/^static const struct net_device_ops wl_netdev_ops =/i\
+static int wl_siocdevprivate(struct net_device *dev, struct ifreq *ifr,\
+\t\t\t     void __user *data, int cmd)\
+{\
+\treturn wl_ioctl(dev, ifr, cmd);\
+}\
+' wl/src/wl/sys/wl_linux.c
 # Ubuntu's headers name the kernel's compiler, gcc-13: the host's instead
 make -C "$K" M="$W/wl" CC="${CC:-gcc}" HOSTCC="${HOSTCC:-${CC:-gcc}}" \
 	-j"$(nproc)" >wl/build.log 2>&1 ||
@@ -53,6 +66,7 @@ for a in sh mount insmod ip sleep cat echo poweroff ls dmesg; do
 	ln -sf busybox "$I/bin/$a"
 done
 "${CC:-gcc}" -static -Os -o "$I/bin/wscan" "$HERE/wscan.c"
+"${CC:-gcc}" -static -Os -o "$I/bin/wlvar" "$HERE/wlvar.c"
 zstd -dqf "$(find root/lib/modules -name cfg80211.ko.zst)" -o "$I/lib/modules/cfg80211.ko"
 cp wl/wl.ko "$I/lib/modules/"
 cat >"$I/init" <<'EOF'
@@ -69,6 +83,7 @@ for n in /sys/class/net/*; do
 	[ "$n" = lo ] && continue
 	echo "== up $n"
 	ip link set "$n" up
+	[ -n "${MPC:-}" ] && wlvar "$n" mpc "$MPC"
 	if [ "${SCAN:-0}" = 1 ]; then
 		echo "== scan $n"
 		wscan "$n"
