@@ -159,11 +159,11 @@ one variable changed at a time (2026-12-04):
 | Changes wl's writes | What |
 |---|---|
 | `boardflags` bit 5 | host flags 1 bit 10 |
-| `boardflags` bit 12 (EXTLNA), `elna2g` (0, 1, 3 against 2) | RX gain setup: 0x280/0x283, 0x40d, 0x410/0x411, 0x424, tables 0, 1, 0x28, table 7 0x106-0x108 |
+| `boardflags` bit 12 (EXTLNA), `elna2g` (-6 to 15) | RX gain setup, three of them: EXTLNA with `elna2g` 2, with 1, and the rest (with EXTLNA, 0x411 and tables 0, 1, 0x28 entry 0 follow `elna2g`, signed); the RX IQ calibration's gain (0x845, 0x865, 0x885) |
 | `boardflags2` bit 3 | host flags 3, GPIO control |
 | `boardflags2` bit 7 | D11 0x028 |
 | `boardflags2` bit 14 | host flags 4 bit 6 cleared |
-| `boardflags2` bit 20 (ANAPACTRL 2G) | table 7 0x010-0x015 and 0x090, PHY 0x828 |
+| `boardflags2` bit 20 (ANAPACTRL 2G) | without it no table 7 0x010-0x01f and 0x090-0x09f, PHY 0x828 bits 2:0 set |
 | `antswitch` | host flags 3, shared 0x00c6/0x00c8 |
 | `cckbw202gpo`, `legofdmbw202gpo` | the rate blocks' power offsets; the CCK ones EXTNPHYCTL too (the beacon's 1 Mbit/s) |
 | `maxp2ga0`-`2` | that core's target power |
@@ -184,6 +184,10 @@ the `*ul2gpo`, `legofdm40duppo`; nor, absent from the nvram, `itt2ga0`/`1`,
 `epagain2g`, `pdgain2g`, `tworangetssi2g`, `elnabypass2g`. Rate offsets show
 only where the ucode's own frames carry them; a frame's own are in its TX
 header, which this does not see.
+
+A PHY register read back after a write gives what the capture's reads
+allow: 0x280 and 0x283 written 0x363f read 0x363b, and wl's later
+rewrites of the two write that back.
 
 ## Values from boot logs
 
