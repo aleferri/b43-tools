@@ -149,7 +149,9 @@ class Wrapper(Registers):
 
 class ChipCommon(Registers):
     """Identification and the EROM's address, which a driver reads before
-    a capture of it can start, the core clock status and the PMU: the
+    a capture of it can start, the chip status where the chip gives it (a
+    capture reads 0x2C under the EROM's window too), the core clock status
+    and the PMU: the
     clocks and the resources are there as soon as they are asked for, the
     PMU timer counts the ILP clock, the PMU's control registers behind
     their address/data pairs read back what was written. The rest is the
@@ -166,6 +168,10 @@ class ChipCommon(Registers):
                           0x604: chip["pmucaps"]})
         self.indirect = {data: {} for data in self.INDIRECT}
         self.us = 0.0
+        if "chipst" in chip:
+            self.regs[0x02C] = chip["chipst"]
+            self.MODELLED = self.MODELLED | {0x02C}
+            self.READONLY = self.READONLY | {0x02C}
 
     def models(self, off, bits):
         if off in self.INDIRECT:
@@ -290,11 +296,52 @@ def ns(base, cid, rev, mui, wrap, extra=()):
                      masters=(mui,), mwraps=(wrap,))
 
 
+def ai_components(cc_rev, d11_rev, pcie_rev):
+    """ChipCommon, the D11, the PCIe gen1 core and the ARM interconnect as
+    the 4331 and the 4313 lay them out."""
+    return [
+        ns(0x18000000, 0x800, cc_rev, 0, 0x18100000),
+        ns(0x18001000, 0x812, d11_rev, 1, 0x18101000),
+        Component(MFG_BRCM, 0x820, pcie_rev,
+                  [[(0x18002000, CORE_SIZE, False)],
+                   [(0x08000000, 0x08000000, False),
+                    (1 << 63, 1 << 63, False)]],
+                  masters=(2,), mwraps=(0x18102000,), swraps=(0x18103000,)),
+        Component(MFG_ARM, 0x135, 0, [[(0x18000000, 0x4000, True)]],
+                  swraps=(0x18104000,)),
+        Component(MFG_ARM, 0x135, 0, [[(0x18100000, 0x9000, True)]],
+                  swraps=(0x18105000,)),
+        Component(MFG_ARM, 0x367, 0, [[(0x18106000, CORE_SIZE, False)]]),
+        Component(MFG_ARM, 0x366, 0, [[(0x18107000, CORE_SIZE, False)]]),
+        Component(MFG_ARM, 0x301, 0, [[(0x18003000, CORE_SIZE, False)]]),
+        Component(MFG_ARM, 0xFFF, 0,
+                  [[(0x00000000, 0x08000000, False),
+                    (0x10000000, 0x08000000, False),
+                    (0x18004000, 0x000FC000, False),
+                    (0x18109000, (1 << 63) - 0x18109000, False)]],
+                  swraps=(0x18108000,)),
+    ]
+
+
 # BCM4331: the EROM as FreeBSD's bhnd(4) enumerates it (landonf/freebsd
 # wiki, BCM43xx BHND Hardware); chip revision, package and PMU capabilities
 # as bcma reports them on the 4331 radios of routers; the D11's iostatus
 # (DMA64) as the R6400 v2 attach capture reads it.
+# BCM4313: the identification, capabilities, chip status, EROM and the
+# D11's iostatus as the Compaq CQ57's attach capture reads them.
 CHIPS = {
+    "4313": {
+        "chipid": 1 << 28 | 3 << 24 | 8 << 20 | 1 << 16 | 0x4313,
+        "caps": 0x58500009,
+        "caps_ext": 0x1,
+        "chipst": 0x2,
+        "pmucaps": 0x084C3008,
+        "erom": 0x18107000,
+        "host": 0x18002000,
+        "d11": (0x18001000, 24),
+        "iostatus": {0x18101000: 0x100C},
+        "components": ai_components(0x24, 0x18, 0x11),
+    },
     "4331": {
         "chipid": 1 << 28 | 3 << 24 | 8 << 20 | 2 << 16 | 0x4331,
         "caps": 0x10000000,
@@ -303,28 +350,7 @@ CHIPS = {
         "host": 0x18002000,
         "d11": (0x18001000, 29),
         "iostatus": {0x18101000: 0x100C},
-        "components": [
-            ns(0x18000000, 0x800, 0x25, 0, 0x18100000),
-            ns(0x18001000, 0x812, 0x1D, 1, 0x18101000),
-            Component(MFG_BRCM, 0x820, 0x13,
-                      [[(0x18002000, CORE_SIZE, False)],
-                       [(0x08000000, 0x08000000, False),
-                        (1 << 63, 1 << 63, False)]],
-                      masters=(2,), mwraps=(0x18102000,), swraps=(0x18103000,)),
-            Component(MFG_ARM, 0x135, 0, [[(0x18000000, 0x4000, True)]],
-                      swraps=(0x18104000,)),
-            Component(MFG_ARM, 0x135, 0, [[(0x18100000, 0x9000, True)]],
-                      swraps=(0x18105000,)),
-            Component(MFG_ARM, 0x367, 0, [[(0x18106000, CORE_SIZE, False)]]),
-            Component(MFG_ARM, 0x366, 0, [[(0x18107000, CORE_SIZE, False)]]),
-            Component(MFG_ARM, 0x301, 0, [[(0x18003000, CORE_SIZE, False)]]),
-            Component(MFG_ARM, 0xFFF, 0,
-                      [[(0x00000000, 0x08000000, False),
-                        (0x10000000, 0x08000000, False),
-                        (0x18004000, 0x000FC000, False),
-                        (0x18109000, (1 << 63) - 0x18109000, False)]],
-                      swraps=(0x18108000,)),
-        ],
+        "components": ai_components(0x25, 0x1D, 0x13),
     },
 }
 
@@ -334,14 +360,8 @@ CHIPS = {
 # are the 4331's, which wl drives on the same paths (hndpmu.c), not a reading.
 CHIPS["43217"] = dict(CHIPS["4331"],
                       chipid=1 << 28 | 3 << 24 | 8 << 20 | 0 << 16 | 43217,
-                      d11=(0x18001000, 30))
-CHIPS["43217"]["components"] = [
-    ns(0x18000000, 0x800, 0x27, 0, 0x18100000),
-    ns(0x18001000, 0x812, 0x1E, 1, 0x18101000),
-    Component(MFG_BRCM, 0x820, 0x14, CHIPS["4331"]["components"][2].slaves,
-              masters=(2,), mwraps=(0x18102000,), swraps=(0x18103000,)),
-    *CHIPS["4331"]["components"][3:],
-]
+                      d11=(0x18001000, 30),
+                      components=ai_components(0x27, 0x1E, 0x14))
 
 
 def cores(name):
