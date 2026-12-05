@@ -7,8 +7,8 @@
 #
 # VMLINUX and INITRAMFS as netgear-d6220-sources' bcm63268/ makes them,
 # NAND from nvram.py. DEVID is the PCI device ID, 0x4332 (the 4331, 2.4
-# GHz) by default, SUBSYS the subsystem's, 0x14e4:0x0646; BAR the size of
-# BAR0, 0x4000.
+# GHz) by default, SUBSYS the subsystem's, 0x14e4:0x0646, REV the revision,
+# 2; BAR the size of BAR0, 0x4000.
 #
 # Virtual time runs on instructions (-icount, sleep=off), as on Northstar.
 # TIMEOUT (seconds, default 900) ends it.
@@ -22,7 +22,7 @@ SUBSYS=${SUBSYS:-0x14e4:0x0646} BAR=${BAR:-0x4000}
 mkdir -p "$DIR"
 SOCK=$DIR/board.sock
 BOARD=device-id=${DEVID:-0x4332},subsys-vendor=${SUBSYS%:*},subsys-id=${SUBSYS#*:}
-BOARD=$BOARD,revision=2,bar-size=$BAR
+BOARD=$BOARD,revision=${REV:-2},bar-size=$BAR
 rm -f "$SOCK"
 
 python3 "$TOOLS/pmap/boardx.py" --socket "$SOCK" --trace "$TRACE" \
