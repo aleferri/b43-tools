@@ -29,6 +29,34 @@ diff -ruN a/hw/arm/meson.build b/hw/arm/meson.build
  arm_ss.add(when: 'CONFIG_HIGHBANK', if_true: files('highbank.c'))
  arm_ss.add(when: 'CONFIG_INTEGRATOR', if_true: files('integratorcp.c'))
  arm_ss.add(when: 'CONFIG_MAINSTONE', if_true: files('mainstone.c'))
+diff -ruN a/hw/mips/Kconfig b/hw/mips/Kconfig
+--- a/hw/mips/Kconfig
++++ b/hw/mips/Kconfig
+@@ -4,6 +4,13 @@
+     select ISA_SUPERIO
+     select PIIX
+ 
++config BCM63268
++    bool
++    default y
++    depends on TCG && MIPS
++    select UNIMP
++    select BCM63268_PCIE
++
+ config MIPSSIM
+     bool
+     select ISA_BUS
+diff -ruN a/hw/mips/meson.build b/hw/mips/meson.build
+--- a/hw/mips/meson.build
++++ b/hw/mips/meson.build
+@@ -7,6 +7,7 @@
+ 
+ if 'CONFIG_TCG' in config_all
+ mips_ss.add(when: 'CONFIG_JAZZ', if_true: files('jazz.c'))
++mips_ss.add(when: 'CONFIG_BCM63268', if_true: files('bcm63268.c'))
+ mips_ss.add(when: 'CONFIG_MIPSSIM', if_true: files('mipssim.c'))
+ mips_ss.add(when: 'CONFIG_FULOONG', if_true: files('fuloong2e.c'))
+ mips_ss.add(when: 'CONFIG_MIPS_BOSTON', if_true: [files('boston.c'), fdt])
 diff -ruN a/hw/misc/Kconfig b/hw/misc/Kconfig
 --- a/hw/misc/Kconfig
 +++ b/hw/misc/Kconfig
@@ -54,11 +82,16 @@ diff -ruN a/hw/misc/meson.build b/hw/misc/meson.build
 diff -ruN a/hw/pci-host/Kconfig b/hw/pci-host/Kconfig
 --- a/hw/pci-host/Kconfig
 +++ b/hw/pci-host/Kconfig
-@@ -11,6 +11,11 @@
+@@ -11,6 +11,16 @@
      select PCI
      select OR_IRQ
  
 +config BCM4708_PCIE
++    bool
++    select PCI
++    select PCI_EXPRESS
++
++config BCM63268_PCIE
 +    bool
 +    select PCI
 +    select PCI_EXPRESS
@@ -69,10 +102,11 @@ diff -ruN a/hw/pci-host/Kconfig b/hw/pci-host/Kconfig
 diff -ruN a/hw/pci-host/meson.build b/hw/pci-host/meson.build
 --- a/hw/pci-host/meson.build
 +++ b/hw/pci-host/meson.build
-@@ -1,5 +1,6 @@
+@@ -1,5 +1,7 @@
  pci_ss = ss.source_set()
  pci_ss.add(when: 'CONFIG_PAM', if_true: files('pam.c'))
 +pci_ss.add(when: 'CONFIG_BCM4708_PCIE', if_true: files('bcm4708_pcie.c'))
++pci_ss.add(when: 'CONFIG_BCM63268_PCIE', if_true: files('bcm63268_pcie.c'))
  pci_ss.add(when: 'CONFIG_PCI_BONITO', if_true: files('bonito.c'))
  pci_ss.add(when: 'CONFIG_GT64120', if_true: files('gt64120.c'))
  pci_ss.add(when: 'CONFIG_PCI_EXPRESS_DESIGNWARE', if_true: files('designware.c'))
