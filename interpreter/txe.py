@@ -346,7 +346,9 @@ class TxEngine40(TxEngine):
     """The corerev 40+ engine as far as ucode42 drives it, a model of what it
     reads and writes for single frames and A-MPDUs:
 
-    - BMCCmd (SPR 0x0A4) picks the FIFO in bits 3:0; Aggregate hands the next
+    - BMCCmd (SPR 0x0A4) picks the FIFO in bits 3:0; bit 15 (GO) with
+      UpdateBA or Consume runs that command, without either clears at once;
+      Aggregate hands the next
       frame over to the aggregation queue manager, which takes the frames
       after it into its aggregate (aggregate()) and reports them in
       AQMAggStats and AQMAggLen: without them the ucode sends nothing
@@ -426,6 +428,12 @@ class TxEngine40(TxEngine):
             if value & (BMC_UPDATE_BA | BMC_CONSUME):
                 self.aqm_update(self.cur, value & BMC_CONSUME)
                 spr[SPR_TXE40_FIFO] = value & ~(BMC_GO | BMC_UPDATE_BA | BMC_CONSUME)
+            elif value & BMC_GO:
+                # GO with no command: nothing to do, done at once; on the RT-AC56U's
+                # BCM4352 the open ucode's no-ACK path writes FIFO | GO, then waits
+                # for bit 15 to clear before Consume, and its unacknowledged frames
+                # get their TX status there
+                spr[SPR_TXE40_FIFO] = value & ~BMC_GO
             if value & BMC_AGGREGATE:
                 spr[SPR_TXE40_FIFO] = spr.get(SPR_TXE40_FIFO, value) & ~BMC_AGGREGATE
                 n = self.aggregate(self.cur)
