@@ -17,7 +17,8 @@ FIFO.
 
   control      read back as written; transmit bit 0 (XE) and receive bit 0
                (RE) enable, receive bits 1..7 the offset of the frame in its
-               buffer, where the engine puts its length (16 bits).
+               buffer, after the RX header (b43's frameoffset, brcmsmac's
+               BRCMS_HWRXOFF).
   pointer      the low bits (0..12) of the address of the descriptor past
                the last one posted; reads 0x1FF0 until written, as on the
                BCM43142.
@@ -39,9 +40,11 @@ A transmit engine takes the frames posted, from start to end of frame, as
 soon as the pointer is written past them, hands each to `tx_frame(fifo,
 data)` and goes idle; bit 24 (XI) of its interrupt status for
 a descriptor that asks for it. A receive engine puts a frame given to
-`rx_frame(fifo, data)` in the next buffer posted, its length at the
-buffer's start, and raises bit 16 (RI); with no buffer posted it drops the
-frame and raises bit 13 (RU). The interrupt status bits clear on a write of
+`rx_frame(fifo, data, header)` in the next buffer posted: the RX header
+the ucode pushed at the buffer's start, its first word the frame's length
+as b43 and brcmsmac read it there, and the frame at the offset; without a
+header, the length alone. It raises bit 16 (RI); with no buffer posted it
+drops the frame and raises bit 13 (RU). The interrupt status bits clear on a write of
 1. How long a transfer takes is not modelled: it is done at once.
 """
 
@@ -226,9 +229,9 @@ class Dma:
             self.descriptor(ring.fifo, True, ring.seen, ctrl1, ctrl2, b"")
             ring.seen = ring.next(ring.seen, ctrl1)
 
-    def rx_frame(self, fifo, data):
-        """Put a frame in FIFO's next receive buffer; False if there is
-        none."""
+    def rx_frame(self, fifo, data, header=b""):
+        """Put a frame, after its RX header, in FIFO's next receive buffer;
+        False if there is none."""
         ring = self.rxr[fifo]
         if not ring.enabled() or self.host is None or not ring.armed or \
                 ring.cur == ring.last():
@@ -239,8 +242,8 @@ class Dma:
         offset = ring.control >> RC_OFFSET_SHIFT & RC_OFFSET_MASK
         room = (ctrl2 & CTRL2_BC_MASK) - offset
         body = bytes(data[:max(room, 0)])
-        head = struct.pack("<H", len(data)) + bytes(max(offset - 2, 0))
-        self.host.write(addr, head[:offset] + body)
+        head = bytes(header) if header else struct.pack("<H", len(data))
+        self.host.write(addr, head[:offset].ljust(offset, b"\0") + body)
         ring.step(ctrl1)
         self.intstatus[fifo] |= I_RI
         return True

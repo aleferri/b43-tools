@@ -370,7 +370,7 @@ class Chip:
         while self.dma is not None and self.delivered < len(pushed):
             p = pushed[self.delivered]
             self.delivered += 1
-            self.dma.rx_frame(0, p.rxhdr + bytes(2 if p.pad else 0) + p.data)
+            self.dma.rx_frame(0, bytes(2 if p.pad else 0) + p.data, p.rxhdr)
 
     def hw_irq(self):
         """The GEN_IRQ_REASON bits the hardware outside the ucode holds."""
