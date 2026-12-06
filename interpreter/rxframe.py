@@ -94,12 +94,13 @@ def htsig_crc(bits):
     return [1 - x for x in reversed(c)]
 
 
-def htsig(mcs, length, sig2=0x06):
+def htsig(mcs, length, sig2=0x06, bw40=False):
     """The six PLCP bytes of an HT frame as b43 sees them: HT-SIG1 (MCS,
-    20 MHz, length), HT-SIG2's first byte (0x06, or 0x0E with the
-    aggregation bit), its CRC over the 34 bits before it, the tail. Checked
-    against the copies of the RT-AC56U's BCM43217."""
-    b = [mcs & 0x7F, length & 0xFF, length >> 8 & 0xFF, sig2]
+    20 or 40 MHz, length), HT-SIG2's first byte (0x06, or 0x0E with the
+    aggregation bit, bit 7 the short GI), its CRC over the 34 bits before
+    it, the tail. Checked at 20 MHz against the copies of the RT-AC56U's
+    BCM43217."""
+    b = [mcs & 0x7F | (0x80 if bw40 else 0), length & 0xFF, length >> 8 & 0xFF, sig2]
     bits = [(x >> i) & 1 for x in b for i in range(8)] + [0, 0]
     rest = [0, 0] + htsig_crc(bits) + [0] * 6
     return bytes(b + [sum(v << i for i, v in enumerate(rest[:8])),

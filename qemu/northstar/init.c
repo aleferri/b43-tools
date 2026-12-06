@@ -5,7 +5,8 @@
  *
  * The chanspec is the nvram's qemu_chanspec, as wl takes it (6, 6l, 11u;
  * channels above 14 on 5 GHz, which needs run.sh's DEVID=0x4331), 6 without
- * it. Before each step after insmod, once wl has enabled the device, init
+ * it. qemu_iovars, name:value pairs separated by commas, sets those integer
+ * iovars before up (pktc:0 for a guest without the router's bridge). Before each step after insmod, once wl has enabled the device, init
  * reads BAR0 0x3f00 + 4 * N (ChipCommon's ID space), which marks step N in
  * the board's access log:
  *   1 ap, 2 bw_cap, 3 chanspec, 4 up, 5 ssid, 6 bss up, 7 beaconing, 8 done.
@@ -142,33 +143,55 @@ static int wl_int(const char *what, unsigned int cmd, uint32_t val)
 	return wl(what, cmd, &val, sizeof(val));
 }
 
-/* qemu_chanspec from the nvram driver's dump of every variable */
-static const char *nvram_chanspec(void)
+/* A variable of the nvram, from the nvram driver's dump of every variable */
+static const char *nvram_get(const char *key)
 {
 	static char all[0x10000];
+	static int read_once;
 	char line[64];
 	const char *p;
-	FILE *f = fopen("/proc/devices", "r");
-	int major = -1, fd;
+	size_t n = strlen(key);
 
-	while (f && fgets(line, sizeof(line), f))
-		if (strstr(line, " nvram"))
-			major = atoi(line);
-	if (f)
-		fclose(f);
-	if (major < 0 || mknod("/dev/nvram", S_IFCHR | 0600, makedev(major, 0)))
-		return NULL;
-	fd = open("/dev/nvram", O_RDONLY);
-	if (fd < 0)
-		return NULL;
-	all[0] = '\0';
-	if (read(fd, all, sizeof(all) - 1) <= 0)
-		all[0] = '\0';
-	close(fd);
+	if (!read_once) {
+		FILE *f = fopen("/proc/devices", "r");
+		int major = -1, fd;
+
+		read_once = 1;
+		while (f && fgets(line, sizeof(line), f))
+			if (strstr(line, " nvram"))
+				major = atoi(line);
+		if (f)
+			fclose(f);
+		if (major < 0 || mknod("/dev/nvram", S_IFCHR | 0600, makedev(major, 0)))
+			return NULL;
+		fd = open("/dev/nvram", O_RDONLY);
+		if (fd < 0)
+			return NULL;
+		if (read(fd, all, sizeof(all) - 1) <= 0)
+			all[0] = '\0';
+		close(fd);
+	}
 	for (p = all; *p; p += strlen(p) + 1)
-		if (!strncmp(p, "qemu_chanspec=", 14))
-			return p + 14;
+		if (!strncmp(p, key, n) && p[n] == '=')
+			return p + n + 1;
 	return NULL;
+}
+
+/* qemu_iovars: name:value,... integer iovars, set before up */
+static void wl_iovars(const char *list)
+{
+	char buf[256], *tok, *save, *colon;
+	uint32_t val;
+
+	snprintf(buf, sizeof(buf), "%s", list);
+	for (tok = strtok_r(buf, ",", &save); tok; tok = strtok_r(NULL, ",", &save)) {
+		colon = strchr(tok, ':');
+		if (!colon)
+			continue;
+		*colon = '\0';
+		val = strtoul(colon + 1, NULL, 0);
+		wl_var(tok, &val, sizeof(val));
+	}
 }
 
 static uint32_t chanspec(const char *s, int *bw40)
@@ -187,7 +210,7 @@ static uint32_t chanspec(const char *s, int *bw40)
 
 int main(void)
 {
-	const char *cs;
+	const char *cs, *iovars;
 	uint32_t spec, bwcap[2] = { WLC_BAND_2G, 3 }, bss[2] = { 0, 1 };
 	struct { uint32_t len; char ssid[32]; } ssid = { 7, "b43test" };
 	int bw40;
@@ -199,7 +222,7 @@ int main(void)
 	mount("sysfs", "/sys", "sysfs", 0, NULL);
 	setvbuf(stdout, NULL, _IOLBF, 0);
 
-	cs = nvram_chanspec();
+	cs = nvram_get("qemu_chanspec");
 	if (!cs)
 		cs = "6";
 	spec = chanspec(cs, &bw40);
@@ -219,6 +242,9 @@ int main(void)
 	}
 	mark(M_CHANSPEC);
 	wl_var("chanspec", &spec, sizeof(spec));
+	iovars = nvram_get("qemu_iovars");
+	if (iovars)
+		wl_iovars(iovars);
 	mark(M_UP);
 	wl_int("up", WLC_UP, 0);
 	sleep(10);

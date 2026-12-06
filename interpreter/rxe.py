@@ -55,7 +55,9 @@ b43_plcp_hdr6), then the MPDU with its FCS. From rx_frame(), in chip time:
               corerev 30 up to 2 short of the frame: the RX header length
               the ucode takes from it at the push is 2 short of the PLCP's on
               the RT-AC56U; that the last 2 bytes are never counted is a
-              hypothesis), and
+              hypothesis, `framelen_short`: wl 7.14's ucode30_mimo puts
+              FRAMELEN in the RX header as it is, and wl drops the frame
+              2 short), and
               the first SPR_RXE_COPY_LEN of them are in shared memory from
               word SPR_RXE_COPY_OFFSET, from the next word with the HT and AC
               PHY (copy_lead()). The lag: the HT ucode clears the first two
@@ -379,6 +381,7 @@ class RxEngine:
         self.dropped = []           # RxFrame
         self.log = []               # (clock, event)
         self.rx_buffer = None       # bytes a frame not streaming is cut at; None: no limit
+        self.framelen_short = FRAMELEN_SHORT.get(chip.hw.corerev, 0)    # bytes FRAMELEN never counts
         self.phy143_chip = False    # corerev 40+: PHY 0x143 as the BCM4352 reads at the PLCP; False: sub-bands only
         self.restart40 = False      # corerev 40+: FIFOCTL1 bit 6 written mid-frame restarts the copy (the chip)
         self.next40_mark = False    # corerev 40+: a mark write in an A-MPDU member makes SPR 0x02B read 0x8000
@@ -495,7 +498,7 @@ class RxEngine:
             d = self.dropped_on_air
             n = len(d.data)
             held = self.arrived(c.clock - self._clock(COPY_LAG_US), d)
-            c.m.spr[SPR_RXE_FRAMELEN] = min(held, n - FRAMELEN_SHORT.get(c.hw.corerev, 0)) - self.lost
+            c.m.spr[SPR_RXE_FRAMELEN] = min(held, n - self.framelen_short) - self.lost
             if held == n:
                 self.dropped_on_air = None
         if self.frame is None and not self.queue:
@@ -568,7 +571,7 @@ class RxEngine:
             held = 2
         self.held = held
         framelen = min(held if self.cut is None or self.hold_until is not None and c.clock < self.hold_until
-                       else self.cut, n - FRAMELEN_SHORT.get(c.hw.corerev, 0)) - self.lost
+                       else self.cut, n - self.framelen_short) - self.lost
         if framelen != spr.get(SPR_RXE_FRAMELEN):
             spr[SPR_RXE_FRAMELEN] = framelen
         self.copy(held - self.lost)

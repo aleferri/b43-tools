@@ -328,6 +328,21 @@ CHIPS = {
     },
 }
 
+# BCM43217: the 4331's layout, with the core revisions bcma reports for a
+# chip revision 0, package 8 on a BCM4708 (Netgear R6250, kernel commit
+# ed96c03ec013): ChipCommon 0x27, D11 0x1E, PCIe 0x14. The PMU capabilities
+# are the 4331's, which wl drives on the same paths (hndpmu.c), not a reading.
+CHIPS["43217"] = dict(CHIPS["4331"],
+                      chipid=1 << 28 | 3 << 24 | 8 << 20 | 0 << 16 | 43217,
+                      d11=(0x18001000, 30))
+CHIPS["43217"]["components"] = [
+    ns(0x18000000, 0x800, 0x27, 0, 0x18100000),
+    ns(0x18001000, 0x812, 0x1E, 1, 0x18101000),
+    Component(MFG_BRCM, 0x820, 0x14, CHIPS["4331"]["components"][2].slaves,
+              masters=(2,), mwraps=(0x18102000,), swraps=(0x18103000,)),
+    *CHIPS["4331"]["components"][3:],
+]
+
 
 def cores(name):
     """The chip's modelled cores by backplane address: the EROM, ChipCommon,

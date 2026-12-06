@@ -37,10 +37,12 @@ PHY_VER and MACCONTROL as the capture first reads them; its PHY and radio
 what was written, and what they do not model. --host-core is the backplane address of the host core behind
 BAR0 0x2000. With --chip the board has that chip's backplane (backplane.py):
 its EROM, ChipCommon and PMU, wrappers and PCIe core, and the chip's host
-core and D11 where the options give none.
+core and D11 where the options give none. With --station a station
+(station.py) joins the driver's AP on the virtual chip and uploads to it.
 
     boardd.py --socket PATH --trace MMIOTRACE [--chip NAME] [--host-core ADDR]
               [--bar-size N] [--pcie-gen 1|2] [--d11 ADDR --corerev N]
+              [--station MARK [--station-mcs N --station-bw 20|40 ...]]
               [--report FILE]
 """
 
@@ -54,6 +56,7 @@ import board
 import core
 import devices
 import replay
+import station
 import vchip
 
 PHY_VER, MACCONTROL = 0x3E0, 0x120
@@ -121,7 +124,13 @@ def make_board(args, fallback):
                       skip_time_waits=True, nap_us=NAP_US, access_us=args.access_us,
                       dma_fifos=DMA_FIFOS, event=b.event, radio_read_flag=read_flag)
     chip.macctl = first_read(fallback, MACCONTROL, 32)
+    if args.framelen_short is not None:
+        chip.rxe.framelen_short = args.framelen_short
     b.cores[args.d11] = chip if args.chip is None else backplane.ClockControl(chip)
+    if args.station is not None:
+        station.Station(chip, args.station_ap, args.station_me, args.station_ssid.encode(),
+                        args.station, b.event, mcs=args.station_mcs, bw40=args.station_bw == 40,
+                        ppdus=args.station_ppdus).attach(b)
     return b
 
 
@@ -140,6 +149,19 @@ def add_options(ap):
                     "HOSTF3 bit 12, and at 80 the interpreter cannot keep up)")
     ap.add_argument("--access-us", type=float, default=0.5,
                     help="time an access to the D11 takes, in microseconds (default 0.5)")
+    ap.add_argument("--framelen-short", type=int, metavar="N",
+                    help="bytes of a frame SPR_RXE_FRAMELEN never counts (rxe.py; default "
+                    "rxe.FRAMELEN_SHORT's for the core revision)")
+    ap.add_argument("--station", type=int, metavar="MARK",
+                    help="with --d11: a station (station.py) joins the AP and uploads, "
+                    "from init.c's step mark MARK on")
+    ap.add_argument("--station-ap", type=bytes.fromhex, default=bytes.fromhex("020000432101"),
+                    help="the AP's address, 12 hex digits")
+    ap.add_argument("--station-me", type=bytes.fromhex, default=bytes.fromhex("020000000002"))
+    ap.add_argument("--station-ssid", default="b43test")
+    ap.add_argument("--station-mcs", type=int, default=15)
+    ap.add_argument("--station-bw", type=int, choices=(20, 40), default=40)
+    ap.add_argument("--station-ppdus", type=int, default=20)
 
 
 def serve(b, rx, tx):
