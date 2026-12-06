@@ -51,7 +51,9 @@ models() tells the registers the chip answers on its own from those it only
 reads back, for a board that has something better for them (board.py).
 
 Initvals go through the MMIO when the ucode first raises MAC_SUSPENDED after
-PSM_RUN, as brcms_b_coreinit writes them.
+PSM_RUN, as brcms_b_coreinit writes them, and again after each PSM_JMP_0 that
+follows: the boot from PC 0 clears shared memory (784.2's 0x000-0xBFF unless
+MACCMD bit 5), and a driver writes them at every core init.
 
 The ucode reaches the profile's buses, a transaction taking bus_latency
 instructions (0: it completes after the one that issued it).
@@ -504,6 +506,8 @@ class Chip:
         if val & MACCTL_PSM_JMP0:
             self.m.pc = 0
             self.m.call_stack.clear()
+            if self.inits_state == "done":
+                self.inits_state = "wait"
         self.running = bool(val & MACCTL_PSM_RUN) and self.stopped is None
 
     def host_maccmd_write(self, val):
