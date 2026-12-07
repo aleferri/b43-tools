@@ -355,9 +355,9 @@ CHIPS = {
 }
 
 # BCM43217: the 4331's layout, with the core revisions bcma reports for a
-# chip revision 0, package 8 on a BCM4708 (Netgear R6250, kernel commit
-# ed96c03ec013): ChipCommon 0x27, D11 0x1E, PCIe 0x14. The PMU capabilities
-# are the 4331's, which wl drives on the same paths (hndpmu.c), not a reading.
+# chip revision 0, package 8 (the log in kernel commit ed96c03ec013):
+# ChipCommon 0x27, D11 0x1E, PCIe 0x14. The PMU capabilities are the 4331's,
+# which wl drives on the same paths (hndpmu.c), not a reading.
 CHIPS["43217"] = dict(CHIPS["4331"],
                       chipid=1 << 28 | 3 << 24 | 8 << 20 | 0 << 16 | 43217,
                       d11=(0x18001000, 30),
