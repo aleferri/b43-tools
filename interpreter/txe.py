@@ -37,7 +37,11 @@ FIFO: the TX header in the firmware's format, then the frame.
                  lasts. From template RAM, 1 copies TX_COUNT bytes from the
                  template TX pointer (SPR 0x0A6, in the profile's tram_unit):
                  the beacon's TIM, for its DTIM count (ucode30_mimo
-                 0x03D1..0x03D7, ucode11 0x0326..0x032C).
+                 0x03D1..0x03D7, ucode11 0x0326..0x032C); 2 sends them to
+                 the PHY, `sent` with FIFO "tpl": with 0x0826 ucode24_lcn
+                 sends the beacon at each TBTT and its ACKs, 16 bytes from
+                 pointer 0 (core.py's TX_TEMPLATE raises the TX
+                 conditions).
   template data  a write of SPR 0x0B0 or 0x0B1 goes to its half of the
                  template RAM cell at the pointer in SPR 0x0A8 (ucode30_mimo
                  0x03E6..0x03EC); on which of the two the hardware stores
@@ -273,6 +277,10 @@ class TxEngine:
         if value & SELECT_SRC_TRAM:
             if dst == SELECT_DST_SHM and value & SELECT_USE_TXCNT:
                 self.to_shm(self.template_chunk(), "template RAM")
+            elif dst == SELECT_DST_PHY and value & SELECT_USE_TXCNT:
+                chunk = self.template_chunk()
+                self.sent.append((c.clock, "tpl", chunk, c.m.spr.get(SPR_TXE0_WM0, 0)))
+                self.log.append((c.clock, f"template RAM -> PHY, {len(chunk)} bytes"))
             return
         fifo = value >> 8 & 0x7
         if not dst:
