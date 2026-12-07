@@ -11,6 +11,8 @@
 # (with --d11, so that the driver gets its frames out), WAIT is the seconds
 # it waits after the up (default 5), MPC=0 turns wl's minimum power
 # consumption off (its watchdog runs), TIMEOUT the boot's (default 300).
+# PCIE=1 puts the board behind a PCI Express root port of a q35 machine
+# (bcm-board then has its PCI Express capability), for bcma's drivers.
 #
 # The guest and QEMU's firmware are pmap.py's, in ~/.cache/b43-pmap (or
 # XDG_CACHE_HOME): build-guest.sh and fetch-firmware.sh fill it, as pmap.py
@@ -44,11 +46,16 @@ while [ ! -S "$SOCK" ]; do
 	sleep 0.1
 done
 
-timeout "${TIMEOUT:-300}" $QEMU -L "$BIOS" -M pc -m 512 -nographic -vga none \
+if [ "${PCIE:-0}" = 1 ]; then
+	MACHINE=q35 BUS=-device\ pcie-root-port,id=rp0,chassis=1 AT=,bus=rp0
+else
+	MACHINE=pc BUS= AT=
+fi
+timeout "${TIMEOUT:-300}" $QEMU -L "$BIOS" -M $MACHINE -m 512 -nographic -vga none \
 	-nic none -no-reboot -icount shift=0,sleep=off \
 	-kernel "$GUEST/vmlinuz" -initrd "$GUEST/initrd.gz" \
 	-append "console=ttyS0 panic=-1 loglevel=4 nokaslr page_alloc.shuffle=0 randomize_kstack_offset=off WAIT=${WAIT:-5} SCAN=${SCAN:-0}${MPC:+ MPC=$MPC}" \
-	-device "bcm-board,socket=$SOCK,bar-size=$BAR,$DEVICE" \
+	$BUS -device "bcm-board,socket=$SOCK,bar-size=$BAR,$DEVICE$AT" \
 	>"$DIR/console.log" 2>&1 || true
 wait
 grep -q "== done" "$DIR/console.log"

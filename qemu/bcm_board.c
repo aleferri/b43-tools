@@ -21,6 +21,11 @@
  *   M <addr> <len>          read guest memory  -> D <bytes>
  *   S <addr> <bytes>        write guest memory -> A
  *
+ * On a PCI Express bus (q35's pcie-root-port) the function is an endpoint
+ * with a version 1 PCI Express capability at 0xd0, as Broadcom's PCIe
+ * chips have it, kept here with the extended configuration space: bcma
+ * takes no card without it.
+ *
  * Numbers in hex, bytes as two hex digits each, in memory order. Time goes
  * before an access when sync-us of virtual time have passed since the last
  * T, and on a timer every tick-us, so that the board runs while the guest
@@ -34,6 +39,7 @@
 
 #include "qemu/osdep.h"
 #include "hw/pci/pci_device.h"
+#include "hw/pci/pcie.h"
 #include "hw/qdev-properties.h"
 #include "qapi/error.h"
 #include "qemu/error-report.h"
@@ -46,6 +52,7 @@
 OBJECT_DECLARE_SIMPLE_TYPE(BcmBoardState, BCM_BOARD)
 
 #define VENDOR_CONFIG	0x40
+#define EXP_CAP		0xd0
 
 struct BcmBoardState {
     PCIDevice parent_obj;
@@ -199,11 +206,21 @@ static const MemoryRegionOps bar0_ops = {
     .impl = { .min_access_size = 1, .max_access_size = 4 },
 };
 
+static DeviceRealize board_parent_realize;
+
+static bool board_config_local(PCIDevice *pdev, uint32_t addr)
+{
+    return addr < VENDOR_CONFIG ||
+           (pci_is_express(pdev) &&
+            (addr >= PCI_CONFIG_SPACE_SIZE ||
+             (addr >= EXP_CAP && addr < EXP_CAP + PCI_EXP_VER1_SIZEOF)));
+}
+
 static uint32_t board_config_read(PCIDevice *pdev, uint32_t addr, int len)
 {
     BcmBoardState *s = BCM_BOARD(pdev);
 
-    if (addr < VENDOR_CONFIG) {
+    if (board_config_local(pdev, addr)) {
         return pci_default_read_config(pdev, addr, len);
     }
     return board_request(s, "p %x %x\n", addr, len * 8);
@@ -214,7 +231,7 @@ static void board_config_write(PCIDevice *pdev, uint32_t addr, uint32_t val,
 {
     BcmBoardState *s = BCM_BOARD(pdev);
 
-    if (addr < VENDOR_CONFIG) {
+    if (board_config_local(pdev, addr)) {
         pci_default_write_config(pdev, addr, val, len);
         return;
     }
@@ -253,9 +270,22 @@ static void board_realize(PCIDevice *pdev, Error **errp)
     pci_register_bar(pdev, 0, PCI_BASE_ADDRESS_SPACE_MEMORY |
                      PCI_BASE_ADDRESS_MEM_TYPE_64, &s->bar0);
 
+    if (pci_is_express(pdev) && pcie_endpoint_cap_v1_init(pdev, EXP_CAP) < 0) {
+        error_setg(errp, "bcm-board: no room for the PCI Express capability");
+        return;
+    }
+
     s->last_us = qemu_clock_get_us(QEMU_CLOCK_VIRTUAL);
     s->tick = timer_new_us(QEMU_CLOCK_VIRTUAL, board_tick, s);
     timer_mod(s->tick, s->last_us + s->tick_us);
+}
+
+static void board_qdev_realize(DeviceState *dev, Error **errp)
+{
+    if (pci_bus_is_express(PCI_BUS(qdev_get_parent_bus(dev)))) {
+        PCI_DEVICE(dev)->cap_present |= QEMU_PCI_CAP_EXPRESS;
+    }
+    board_parent_realize(dev, errp);
 }
 
 static void board_exit(PCIDevice *pdev)
@@ -294,6 +324,8 @@ static void board_class_init(ObjectClass *klass, void *data)
     k->config_write = board_config_write;
     k->vendor_id = 0x14e4;
     k->class_id = PCI_CLASS_NETWORK_OTHER;
+    device_class_set_parent_realize(dc, board_qdev_realize,
+                                    &board_parent_realize);
     dc->desc = "Broadcom wireless board served by boardd.py";
     device_class_set_props(dc, board_props);
     set_bit(DEVICE_CATEGORY_NETWORK, dc->categories);
@@ -306,6 +338,7 @@ static const TypeInfo board_info = {
     .class_init = board_class_init,
     .interfaces = (InterfaceInfo[]) {
         { INTERFACE_CONVENTIONAL_PCI_DEVICE },
+        { INTERFACE_PCIE_DEVICE },
         { },
     },
 };
