@@ -133,16 +133,21 @@ class Rom(Registers):
 
 class Wrapper(Registers):
     """An agent: ioctrl, resetctrl, resetstatus, the core's interrupt line
-    in oobselouta30 and, where the chip gives it, iostatus."""
+    in oobselouta30 and, where the chip gives it, iostatus. A write that
+    puts the core in reset (resetctrl bit 0) calls on_reset."""
     MODELLED = frozenset((0x100, 0x408, 0x800, 0x804))
+    RESETCTRL = 0x800
 
     def __init__(self, flag, iostatus=None):
         super().__init__({0x100: flag})
+        self.on_reset = None
         if iostatus is not None:
             self.regs[0x500] = iostatus
             self.MODELLED = self.MODELLED | {0x500}
 
     def write(self, off, val):
+        if off == self.RESETCTRL and val & 1 and self.on_reset:
+            self.on_reset()
         if off not in (0x100, 0x500, 0x804):
             super().write(off, val)
 
@@ -362,6 +367,14 @@ CHIPS["43217"] = dict(CHIPS["4331"],
                       chipid=1 << 28 | 3 << 24 | 8 << 20 | 0 << 16 | 43217,
                       d11=(0x18001000, 30),
                       components=ai_components(0x27, 0x1E, 0x14))
+
+
+def wrapper(name, base):
+    """The wrapper of the chip's core at base."""
+    for c in CHIPS[name]["components"]:
+        if any(addr == base for port in c.slaves for addr, _size, _bridge in port):
+            return c.wrapper
+    return None
 
 
 def cores(name):

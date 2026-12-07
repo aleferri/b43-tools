@@ -90,6 +90,11 @@ class Host:
             raise SystemExit(f"boardd: bad reply to a memory write: {reply!r}")
 
 
+# MACCONTROL after a core reset: none of the bits b43 checks once it has set
+# IHR_ENABLED and GMODE itself (b43_validate_chipaccess()); wl writes it whole
+MACCONTROL_RESET = 0
+
+
 def first_read(rp, off, bits):
     """The capture's first read of a register outside the data ports."""
     q = rp.queues.get((bits, off, None))
@@ -124,6 +129,9 @@ def make_board(args, fallback):
                       skip_time_waits=True, nap_us=NAP_US, access_us=args.access_us,
                       dma_fifos=DMA_FIFOS, event=b.event, radio_read_flag=read_flag)
     chip.macctl = first_read(fallback, MACCONTROL, 32)
+    if args.chip is not None:
+        b.cores[backplane.wrapper(args.chip, args.d11)].on_reset = \
+            lambda: setattr(chip, "macctl", MACCONTROL_RESET)
     if args.framelen_short is not None:
         chip.rxe.framelen_short = args.framelen_short
     b.cores[args.d11] = chip if args.chip is None else backplane.ClockControl(chip)
