@@ -207,8 +207,11 @@ CRYPT_GO = SprSelfClear(spr=0x1E0, bits=0x8000)
 # has two segments, 0x0100 and 0x0101 (0x0E86..0x0E98). From corerev 40 it
 # follows 0x0100, with 4 more words for algorithm 2, and algorithm 7 has a
 # second segment, 0x0108 (ucode42 0x0E8A..0x0EAD). The RX modes are those
-# txe.py's underflows were measured with.
+# txe.py's underflows were measured with. ucode24_lcn launches its frames
+# with WEP_CTL 0x8300 (0x033D) and keeps bit 9 to COND_TX_DONE, frames the
+# BCM4313 sends: no RX mode there.
 CRYPTO = Crypto(key=KeyPort(ctl=0x1E3, data=0x1E2), rx_mode=(0x0200, 0x0200))
+CRYPTO24 = replace(CRYPTO, rx_mode=None)
 CRYPTO40 = Crypto(key=KeyPort(ctl=0x1E4, data=0x1E5), rx_mode=(0x01F0, 0x0150))
 
 # SPR 0x1F0 bit 2: a command the ucode gives with an address from the TX
@@ -235,6 +238,11 @@ AGGFIFODATA0_GO = HostTaken(spr=0x098, bits=0x8000)
 # mmio-attach: 0x8500 written, 0x0500 read).
 XMTFIFOCMD_RESET = HostTaken(spr=0x0A0, bits=0x8000)
 
+CORE24 = Core(corerev=24, isa=psm15, buses=(PHY_D11, RADIO),
+               handshakes=(RXE_SUSPEND, CORECTL, CRYPT_GO, ADDR_CMD, ADDR_LOOKUP),
+               tx_go=TX_TEMPLATE, read_from=(24, 26, 29, 30, 33), crypto=CRYPTO,
+               host_regs=(XMTFIFOCMD_RESET,))
+
 _PROFILES = (
     ((5, 14), Core(corerev=5, isa=psm5, buses=(PHY_D11,),
                    handshakes=(RXE_SUSPEND, CRYPT_GO, ADDR_CMD), tx_go=TX_TEMPLATE,
@@ -242,10 +250,8 @@ _PROFILES = (
     ((15, 23), Core(corerev=22, isa=psm15, buses=(PHY_D11,),
                     handshakes=(RXE_SUSPEND, CORECTL, CRYPT_GO, ADDR_CMD), tx_go=TX_TEMPLATE,
                     read_from=(16, 22), crypto=CRYPTO, four_wire=FOUR_WIRE)),
-    ((24, 39), Core(corerev=24, isa=psm15, buses=(PHY_D11, RADIO),
-                    handshakes=(RXE_SUSPEND, CORECTL, CRYPT_GO, ADDR_CMD, ADDR_LOOKUP),
-                    tx_go=TX_TEMPLATE, read_from=(24, 26, 29, 30, 33), crypto=CRYPTO,
-                    host_regs=(XMTFIFOCMD_RESET,))),
+    ((24, 24), replace(CORE24, crypto=CRYPTO24)),
+    ((25, 39), CORE24),
     ((40, None), Core(corerev=42, isa=psm15, buses=(PHY_GO, RADIO, TEMPLATE40),
                       handshakes=(CORECTL, ADDR_CMD), tx_go=TX_SERIAL,
                       read_from=(40, 42, 49), crypto=CRYPTO40,

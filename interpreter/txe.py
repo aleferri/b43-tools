@@ -58,7 +58,8 @@ Measured black-box on the RT-AC56U (corerev 30 and 42), for every core:
                  back to it after COND_TX_DONE (ucode30_mimo 0x040E, 0x0598;
                  ucode42 0x0471, 0x0604); here a frame underflows when RX mode
                  is written between COND_TX_POWER and COND_TX_DONE or still
-                 there when COND_TX_DONE comes due.
+                 there when COND_TX_DONE comes due. Not on corerev 24
+                 (core.py's CRYPTO24).
   TX errors      AC-PHY register 0x007 latches them, bit 13 underflow, bit 5
                  another, until a write of 1 clears them; a frame that starts
                  with one latched faults too. An underflow raises
@@ -204,8 +205,8 @@ class TxEngine:
         return True
 
     def crypto_rx(self, wep_ctl):
-        mask, value = self.chip.hw.crypto.rx_mode
-        return wep_ctl & mask == value
+        rx_mode = self.chip.hw.crypto.rx_mode
+        return rx_mode is not None and wep_ctl & rx_mode[0] == rx_mode[1]
 
     def fault(self, err):
         """The frame ends in the TX errors err: no COND_TX_DONE and no
