@@ -138,7 +138,7 @@ def make_board(args, fallback):
     if args.station is not None:
         station.Station(chip, args.station_ap, args.station_me, args.station_ssid.encode(),
                         args.station, b.event, mcs=args.station_mcs, bw40=args.station_bw == 40,
-                        ppdus=args.station_ppdus).attach(b)
+                        ppdus=args.station_ppdus, members=args.station_members).attach(b)
     return b
 
 
@@ -170,6 +170,8 @@ def add_options(ap):
     ap.add_argument("--station-mcs", type=int, default=15)
     ap.add_argument("--station-bw", type=int, choices=(20, 40), default=40)
     ap.add_argument("--station-ppdus", type=int, default=20)
+    ap.add_argument("--station-members", type=int, default=16,
+                    help="MPDUs of each upload PPDU; 1 sends them unaggregated")
 
 
 def serve(b, rx, tx):
