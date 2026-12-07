@@ -36,8 +36,9 @@ PHY_VER and MACCONTROL as the capture first reads them; its PHY and radio
 (devices.py) answer from the capture where it shows the hardware changing
 what was written, and what they do not model. --host-core is the backplane address of the host core behind
 BAR0 0x2000. With --chip the board has that chip's backplane (backplane.py):
-its EROM, ChipCommon and PMU, wrappers and PCIe core, and the chip's host
-core and D11 where the options give none. With --station a station
+its EROM, ChipCommon and PMU, wrappers and PCIe core, the chip's host core,
+PCIe generation and D11 where the options give none, and the PHY and radio
+registers the chip gives (backplane.CHIPS). With --station a station
 (station.py) joins the driver's AP on the virtual chip and uploads to it.
 
     boardd.py --socket PATH --trace MMIOTRACE [--chip NAME] [--host-core ADDR]
@@ -105,13 +106,18 @@ def make_board(args, fallback):
     """The board of the options. The D11 core is the virtual chip, with DMA,
     its PHY and radio answering the host from the capture for what they do
     not model."""
+    radio_id, radio_regs, phy_regs = None, None, None
     if args.chip is not None:
         chip = backplane.CHIPS[args.chip]
+        radio_id, radio_regs = chip.get("radio", (None, None))
+        phy_regs = chip.get("phy")
         if args.host_core is None:
             args.host_core = chip["host"]
         if args.d11 is None:
             args.d11, args.corerev = chip["d11"]
-    b = board.Board(fallback, args.host_core, args.pcie_gen)
+        if args.pcie_gen is None:
+            args.pcie_gen = chip.get("pcie_gen", 1)
+    b = board.Board(fallback, args.host_core, args.pcie_gen or 1)
     if args.chip is not None:
         b.cores.update(backplane.cores(args.chip))
     if args.d11 is None:
@@ -119,9 +125,9 @@ def make_board(args, fallback):
     phy_ver = first_read(fallback, PHY_VER, 16)
     phy_type = phy_ver >> 8 & 0xF
     read_flag = RADIO_READ_FLAG.get(phy_type, 0)
-    phy = devices.calibrated(lambda: devices.phy_device(phy_type),
+    phy = devices.calibrated(lambda: devices.phy_device(phy_type, phy_regs),
                              fallback.port_accesses("phy"))
-    radio = devices.calibrated(lambda: devices.radio_device(None),
+    radio = devices.calibrated(lambda: devices.radio_device(radio_id, radio_regs),
                                fallback.port_accesses("radio", read_flag))
     phy.source = radio.source = b.source
     chip = vchip.Chip([], core.for_corerev(args.corerev), {"phy": phy, "radio": radio},
@@ -147,7 +153,8 @@ def add_options(ap):
                     help="model the chip's backplane")
     ap.add_argument("--host-core", type=lambda x: int(x, 0))
     ap.add_argument("--bar-size", type=lambda x: int(x, 0), default=0x4000)
-    ap.add_argument("--pcie-gen", type=int, choices=(1, 2), default=1)
+    ap.add_argument("--pcie-gen", type=int, choices=(1, 2),
+                    help="the host core's PCIe generation (default the chip's, else 1)")
     ap.add_argument("--d11", type=lambda x: int(x, 0),
                     help="the D11 core's backplane address: model it")
     ap.add_argument("--corerev", type=int, help="the D11 core's revision")

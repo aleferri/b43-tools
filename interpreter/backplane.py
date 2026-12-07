@@ -32,11 +32,14 @@ CORE_SIZE = 0x1000
 MFG_ARM, MFG_BRCM = 0x43B, 0x4BF
 
 CCS_ALPAVAIL, CCS_HTAVAIL = 0x10000, 0x20000
+OTPS_READY = 0x1000
 PST_HTAVAIL, PST_ALPAVAIL = 0x4, 0x8
 ILP_HZ = 32768
 MDIOCTL_ACCESS_DONE = 0x100
 MDIODATA_WRITE, MDIODATA_READ = 0x10000000, 0x20000000
 MDIODATA_BLK_ADDR = 0x1F
+MDIOCTL2_REGADDR_SHF, MDIODATA2_DEVADDR_SHF = 8, 4
+MDIODATA2_DONE, MDIODATA2_MASK = 0x80000000, 0x7FFFFFFF
 
 
 class Component:
@@ -155,12 +158,13 @@ class Wrapper(Registers):
 class ChipCommon(Registers):
     """Identification and the EROM's address, which a driver reads before
     a capture of it can start, the chip status where the chip gives it (a
-    capture reads 0x2C under the EROM's window too), the core clock status
-    and the PMU: the
-    clocks and the resources are there as soon as they are asked for, the
-    PMU timer counts the ILP clock, the PMU's control registers behind
-    their address/data pairs read back what was written. The rest is the
-    capture's."""
+    capture reads 0x2C under the EROM's window too), the core clock status,
+    the OTP's ready bit where the chip names the PMU resource that powers
+    the OTP, and the PMU: the clocks and the resources are there as soon as
+    they are asked for, the PMU timer counts the ILP clock, the PMU's
+    control registers behind their address/data pairs read back what was
+    written, the PLL's from the chip's values where it gives them. The rest
+    is the capture's."""
     INDIRECT = {0x654: 0x650, 0x65C: 0x658, 0x664: 0x660}
     READONLY = frozenset((0x000, 0x004, 0x0AC, 0x0FC, 0x604, 0x608, 0x60C, 0x614))
 
@@ -172,11 +176,16 @@ class ChipCommon(Registers):
                           0x0AC: chip.get("caps_ext", 0), 0x0FC: chip["erom"],
                           0x604: chip["pmucaps"]})
         self.indirect = {data: {} for data in self.INDIRECT}
+        self.indirect[0x664].update(chip.get("pllctl", {}))
         self.us = 0.0
         if "chipst" in chip:
             self.regs[0x02C] = chip["chipst"]
             self.MODELLED = self.MODELLED | {0x02C}
             self.READONLY = self.READONLY | {0x02C}
+        self.otp_res = chip.get("otp_res")
+        if self.otp_res is not None:
+            self.MODELLED = self.MODELLED | {0x010}
+            self.READONLY = self.READONLY | {0x010}
 
     def models(self, off, bits):
         if off in self.INDIRECT:
@@ -197,6 +206,8 @@ class ChipCommon(Registers):
             return PST_HTAVAIL | PST_ALPAVAIL
         if off == 0x60C:
             return self.regs.get(0x618, 0) | self.regs.get(0x61C, 0)
+        if off == 0x010:
+            return OTPS_READY if self.read(0x60C) & 1 << self.otp_res else 0
         if off == 0x614:
             return int(self.us * ILP_HZ / 1e6) & 0xFFFFFFFF
         if off in self.INDIRECT:
@@ -296,6 +307,52 @@ class PCIeCore(Registers):
             self.regs[0x12C] = (val & ~0xFFFF) | self.serdes.get(key, 0)
 
 
+class PCIe2Core(Registers):
+    """The PCIe gen2 core's indirect port: its configuration space and the
+    private registers after it (configaddr/configdata) read back what was
+    written there and leave the rest to the capture; the SERDES behind MDIO
+    (mdiocontrol, mdiowrdata, mdiorddata) keeps what was written by block and
+    register, and a transaction is done as soon as it is started."""
+    MODELLED = frozenset((0x120, 0x124, 0x128, 0x12C, 0x130))
+    CONFIG_MASK = 0x1FFC
+
+    def __init__(self):
+        super().__init__()
+        self.config = {}
+        self.serdes = {}
+        self.block = 0
+
+    def models(self, off, bits):
+        if off == 0x124:
+            return self.regs.get(0x120, 0) & self.CONFIG_MASK in self.config
+        return off in self.MODELLED
+
+    def mdio_reg(self):
+        return self.regs.get(0x128, 0) >> MDIOCTL2_REGADDR_SHF & 0xFFFF
+
+    def read(self, off):
+        if off == 0x124:
+            return self.config.get(self.regs.get(0x120, 0) & self.CONFIG_MASK, 0)
+        if off == 0x12C:
+            return self.regs.get(off, 0) & ~MDIODATA2_DONE
+        if off == 0x130:
+            return self.serdes.get((self.block, self.mdio_reg()), 0)
+        return super().read(off)
+
+    def write(self, off, val):
+        if off == 0x124:
+            self.config[self.regs.get(0x120, 0) & self.CONFIG_MASK] = val
+        elif off == 0x12C:
+            data = val & MDIODATA2_MASK
+            if self.mdio_reg() == MDIODATA_BLK_ADDR:
+                self.block = data >> MDIODATA2_DEVADDR_SHF
+            else:
+                self.serdes[(self.block, self.mdio_reg())] = data
+            self.regs[0x12C] = data
+        elif off != 0x130:
+            super().write(off, val)
+
+
 def ns(base, cid, rev, mui, wrap, extra=()):
     return Component(MFG_BRCM, cid, rev, [[(base, CORE_SIZE, False)], *extra],
                      masters=(mui,), mwraps=(wrap,))
@@ -368,6 +425,57 @@ CHIPS["43217"] = dict(CHIPS["4331"],
                       d11=(0x18001000, 30),
                       components=ai_components(0x27, 0x1E, 0x14))
 
+# BCM4360: the cores and revisions bcma reports on a BCM4352 of chip revision
+# 3, package 0, the 4360's two-stream variant (Launchpad bug 1119842):
+# ChipCommon 0x2B, D11 0x2A, ARM CR4 2, PCIe gen2 1, USB 2.0 device 0x11. The
+# addresses follow the 4331's layout with those five cores, not a reading: no
+# capture of the R7000 holds the attach. The PMU capabilities are the 4331's
+# and the D11's iostatus the R6400 v2's, until a reading of a 4360 gives them.
+# The OTP is powered by resource 8 (sbchipc.h's RES4360_OTP_PU). The radio is
+# a 2069 rev 4 (wl's revinfo on the R7000), its revision and id in registers
+# 0 and 1 as b43 reads them on corerev 42. PHY register 0x00B, whose bits 2:0
+# wl takes for the number of cores, is the R7000's cold-2g20 capture's. PLL
+# control 2 makes the BB PLL's VCO 960 MHz on the 40 MHz crystal wl assumes
+# (si_pmu_get_bb_vcofreq()), not a reading: with 0 wl divides by zero.
+CHIPS["4360"] = {
+    "chipid": 1 << 28 | 5 << 24 | 0 << 20 | 3 << 16 | 0x4360,
+    "caps": 0x10000000,
+    "pmucaps": 0x108C260A,
+    "erom": 0x18109000,
+    "host": 0x18003000,
+    "pcie_gen": 2,
+    "otp_res": 8,
+    "pllctl": {2: 24 << 7},
+    "radio": (0x2069, {0x0: 0x0004, 0x1: 0x2069}),
+    "phy": {0x00B: 0x2BDB},
+    "d11": (0x18001000, 42),
+    "iostatus": {0x18101000: 0x100C},
+    "components": [
+        ns(0x18000000, 0x800, 0x2B, 0, 0x18100000),
+        ns(0x18001000, 0x812, 0x2A, 1, 0x18101000),
+        ns(0x18002000, 0x83E, 0x02, 2, 0x18102000),
+        Component(MFG_BRCM, 0x83C, 0x01,
+                  [[(0x18003000, CORE_SIZE, False)],
+                   [(0x08000000, 0x08000000, False),
+                    (1 << 63, 1 << 63, False)]],
+                  masters=(3,), mwraps=(0x18103000,), swraps=(0x18105000,)),
+        ns(0x18004000, 0x81A, 0x11, 4, 0x18104000),
+        Component(MFG_ARM, 0x135, 0, [[(0x18000000, 0x5000, True)]],
+                  swraps=(0x18106000,)),
+        Component(MFG_ARM, 0x135, 0, [[(0x18100000, 0xB000, True)]],
+                  swraps=(0x18107000,)),
+        Component(MFG_ARM, 0x367, 0, [[(0x18108000, CORE_SIZE, False)]]),
+        Component(MFG_ARM, 0x366, 0, [[(0x18109000, CORE_SIZE, False)]]),
+        Component(MFG_ARM, 0x301, 0, [[(0x18005000, CORE_SIZE, False)]]),
+        Component(MFG_ARM, 0xFFF, 0,
+                  [[(0x00000000, 0x08000000, False),
+                    (0x10000000, 0x08000000, False),
+                    (0x18006000, 0x000FA000, False),
+                    (0x1810B000, (1 << 63) - 0x1810B000, False)]],
+                  swraps=(0x1810A000,)),
+    ],
+}
+
 
 def wrapper(name, base):
     """The wrapper of the chip's core at base."""
@@ -384,7 +492,7 @@ def cores(name):
     chip = CHIPS[name]
     out = {chip["erom"]: Rom(erom(chip["components"]))}
     out[0x18000000] = ChipCommon(chip)
-    out[chip["host"]] = PCIeCore()
+    out[chip["host"]] = PCIe2Core() if chip.get("pcie_gen") == 2 else PCIeCore()
     for idx, c in enumerate(chip["components"]):
         for addr in (*c.mwraps, *c.swraps):
             out[addr] = Wrapper(idx if c.mfg == MFG_BRCM else 0,

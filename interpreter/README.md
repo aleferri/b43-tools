@@ -244,7 +244,11 @@ ports, the D11 at 0x18001000 as the virtual chip (corerev 29), and the rest
 from the capture. A driver can attach to it from the chip id on, which an
 attach capture does not hold when its trap is armed after the probe's first
 reads: DD-WRT's wl 7.14.164.18 on the R6400 v2's attach capture attaches and
-brings its interface up on ucode29 (`../qemu/northstar.md`).
+brings its interface up on ucode29 (`../qemu/northstar.md`). `--chip 4360`
+is the R7000's BCM4360, with a PCIe gen2 core (`PCIe2Core`). Since no
+capture holds its attach, the chip gives what the attach reads beyond the
+backplane: the OTP's PMU resource, a PLL control word, and the PHY and
+radio identity registers.
 
 `lockstep.py` co-simulates a host op stream with the ucode as one machine:
 the PSM starts at PC 0 on PSM_RUN and runs `--cycles` instructions after

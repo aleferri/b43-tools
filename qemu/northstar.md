@@ -107,6 +107,29 @@ PMU timer and the clocks as models; the rest from the capture. Chip id bits
 27:24 (cores) and ChipCommon's capabilities beyond the PMU are not from a
 source.
 
+## The 4360
+
+`boardd.py --chip 4360`: the R7000's 2.4 GHz radio, a BCM4360 rev 3 behind a
+PCIe gen2 core, D11 corerev 42, AC-PHY, radio 2069 rev 4. The R7000 runs the
+same `wl` 7.14.164.18, but none of its captures holds the attach: the
+`mmio-*` ones start after `insmod`, with the MAC already enabled. So the
+board answers the whole attach from the models (`backplane.py` says where
+each value comes from), and the capture only the PHY and radio after it.
+
+    northstar/nvram.sh OUT r7000 r7000-pci-1-1.txt qemu_chanspec=6 \
+        boardnum=32 boardrev=0x1301 boardtype=0x0665 \
+        pci/1/1/macaddr=02:00:00:43:60:01
+    northstar/wmt2mmiotrace.py cold-2g6-full.bin.gz 0x08000000 0x4000 > cold-2g6.mmiotrace
+    DEVID=0x43a1 SUBSYS=0x0661 REVISION=3 northstar/run.sh OUT/zImage.r7000 RUN \
+        cold-2g6.mmiotrace --chip 4360
+
+`r7000-pci-1-1.txt` is the `pci/1/1/` lines of the R7000's `nvram.txt`. The
+global `boardnum`, `boardtype` and `boardrev` are those DD-WRT's `detect.c`
+takes for an R7000. `wl` attaches, makes `eth0`, and the steps go through to
+`bss up` on ucode 0x03a0/0x2716, the R7000's `ucoderev`. The ucode raises
+TBTT and beacon interrupts, but `vchip` has no TX engine for corerev 40+, so
+no beacon reaches the PHY (`sent 0` in the report).
+
 ## Running it
 
     # QEMU with the board: README.md
