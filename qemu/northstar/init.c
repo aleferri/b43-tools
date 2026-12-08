@@ -4,8 +4,11 @@
  * 40 MHz chanspec, chanspec, up, ssid, bss up, then 10 s of beaconing.
  *
  * The chanspec is the nvram's qemu_chanspec, as wl takes it (6, 6l, 11u;
- * channels above 14 on 5 GHz, which needs run.sh's DEVID=0x4331), 6 without
- * it. qemu_iovars, name:value pairs separated by commas, sets those integer
+ * channels above 14 on 5 GHz, which needs run.sh's DEVID=0x4331; 36/80 to
+ * 48/80, an 80 MHz block on 5 GHz by its primary 20 MHz channel, 36/80 is
+ * 0xe02a), 6 without it. bw_cap is 3 (20/40) for a 40 MHz chanspec and 7
+ * (20/40/80) for an 80 MHz one, on the chanspec's band. Ten seconds after
+ * up it prints the chanspec wl is on. qemu_iovars, name:value pairs separated by commas, sets those integer
  * iovars before up (pktc:0 for a guest without the router's bridge). Before each step after insmod, once wl has enabled the device, init
  * reads BAR0 0x3f00 + 4 * N (ChipCommon's ID space), which marks step N in
  * the board's access log:
@@ -35,13 +38,16 @@
 #define WLC_UP		2
 #define WLC_SET_SSID	26
 #define WLC_SET_AP	118
+#define WLC_GET_VAR	262
 #define WLC_SET_VAR	263
 #define WLC_BAND_5G	1
 #define WLC_BAND_2G	2
 #define WL_CHANSPEC_BAND_5G	0xc000
 #define WL_CHANSPEC_BW_20	0x1000
 #define WL_CHANSPEC_BW_40	0x1800
+#define WL_CHANSPEC_BW_80	0x2000
 #define WL_CHANSPEC_CTL_SB_U	0x0100
+#define WL_CHANSPEC_CTL_SB_SHIFT	8
 
 enum { M_AP = 1, M_BWCAP, M_CHANSPEC, M_UP, M_SSID, M_BSS, M_BEACON,
        M_DONE };
@@ -112,9 +118,10 @@ static int insmod(const char *path)
 	return ret;
 }
 
-static int wl(const char *what, unsigned int cmd, void *buf, unsigned int len)
+static int wl_io(const char *what, unsigned int cmd, void *buf, unsigned int len,
+		 int set)
 {
-	struct wl_ioctl io = { .cmd = cmd, .buf = buf, .len = len, .set = 1 };
+	struct wl_ioctl io = { .cmd = cmd, .buf = buf, .len = len, .set = set };
 	struct ifreq ifr;
 	int s = socket(AF_INET, SOCK_DGRAM, 0);
 	int ret;
@@ -126,6 +133,22 @@ static int wl(const char *what, unsigned int cmd, void *buf, unsigned int len)
 	printf("wl %s: %s\n", what, ret < 0 ? strerror(errno) : "ok");
 	close(s);
 	return ret;
+}
+
+static int wl(const char *what, unsigned int cmd, void *buf, unsigned int len)
+{
+	return wl_io(what, cmd, buf, len, 1);
+}
+
+/* An integer iovar as wl has it, printed */
+static void wl_get_int(const char *name)
+{
+	union { char buf[64]; uint32_t val; } u;
+
+	memset(&u, 0, sizeof(u));
+	strncpy(u.buf, name, sizeof(u.buf) - 1);
+	if (!wl_io(name, WLC_GET_VAR, u.buf, sizeof(u.buf), 0))
+		printf("%s %#x\n", name, u.val);
 }
 
 static int wl_var(const char *name, const void *val, unsigned int len)
@@ -194,13 +217,23 @@ static void wl_iovars(const char *list)
 	}
 }
 
-static uint32_t chanspec(const char *s, int *bw40)
+/* The chanspec and its bandwidth in MHz */
+static uint32_t chanspec(const char *s, int *bw)
 {
 	char *end;
-	unsigned int ch = strtoul(s, &end, 10);
+	unsigned int ch = strtoul(s, &end, 10), first;
 	uint32_t band = ch > 14 ? WL_CHANSPEC_BAND_5G : 0;
 
-	*bw40 = *end == 'l' || *end == 'u';
+	*bw = 20;
+	if (!strcmp(end, "/80")) {
+		/* the 80 MHz blocks: 36-48, 52-64, 100-112, ..., 149-161 */
+		first = ch >= 149 ? 149 + (ch - 149) / 16 * 16 : 36 + (ch - 36) / 16 * 16;
+		*bw = 80;
+		return band | WL_CHANSPEC_BW_80 |
+		       (ch - first) / 4 << WL_CHANSPEC_CTL_SB_SHIFT | (first + 6);
+	}
+	if (*end == 'l' || *end == 'u')
+		*bw = 40;
 	if (*end == 'l')
 		return band | WL_CHANSPEC_BW_40 | (ch + 2);
 	if (*end == 'u')
@@ -213,7 +246,7 @@ int main(void)
 	const char *cs, *iovars;
 	uint32_t spec, bwcap[2] = { WLC_BAND_2G, 3 }, bss[2] = { 0, 1 };
 	struct { uint32_t len; char ssid[32]; } ssid = { 7, "b43test" };
-	int bw40;
+	int bw;
 
 	mkdir("/proc", 0555);
 	mkdir("/sys", 0555);
@@ -225,9 +258,11 @@ int main(void)
 	cs = nvram_get("qemu_chanspec");
 	if (!cs)
 		cs = "6";
-	spec = chanspec(cs, &bw40);
+	spec = chanspec(cs, &bw);
 	if (spec & WL_CHANSPEC_BAND_5G)
 		bwcap[0] = WLC_BAND_5G;
+	if (bw == 80)
+		bwcap[1] = 7;
 	printf("chanspec %s (%#x)\n", cs, spec);
 
 	cat("/proc/bus/pci/devices");
@@ -236,7 +271,7 @@ int main(void)
 	map_bar0();
 	mark(M_AP);
 	wl_int("ap", WLC_SET_AP, 1);
-	if (bw40) {
+	if (bw > 20) {
 		mark(M_BWCAP);
 		wl_var("bw_cap", bwcap, sizeof(bwcap));
 	}
@@ -248,6 +283,7 @@ int main(void)
 	mark(M_UP);
 	wl_int("up", WLC_UP, 0);
 	sleep(10);
+	wl_get_int("chanspec");
 	mark(M_SSID);
 	wl("ssid", WLC_SET_SSID, &ssid, sizeof(ssid));
 	mark(M_BSS);

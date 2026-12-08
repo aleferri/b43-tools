@@ -8,6 +8,8 @@
 # IMAGES is build.sh's directory. Each variant is NVRAM.txt with its
 # key=value pairs and the board's own (VARS, default the R6400's
 # boardrev/boardtype, a MAC, qemu_chanspec=6). Compare with wldiff.py.
+# CHIP is boardd.py's --chip (default 4331); WLOPS wlops.py's options
+# (--ac for the 4360's AC-PHY); DEVID, SUBSYS and REVISION go to run.sh.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 IMAGES=$1 NV=$2 TRACE=$3 OUT=$4
@@ -28,7 +30,7 @@ run() {
 	[ -f "$d/events" ] && return
 	rm -rf "$d"; mkdir -p "$d"
 	( TIMEOUT=900 setsid "$HERE/run.sh" "$OUT/zImage.$1" "$d" "$TRACE" \
-		--chip 4331 > "$d/run.out" 2>&1 ) &
+		--chip "${CHIP:-4331}" > "$d/run.out" 2>&1 ) &
 	pid=$!
 	while kill -0 $pid 2>/dev/null; do
 		grep -q "^R32 3f1c" "$d/access.log" 2>/dev/null && break
@@ -36,7 +38,7 @@ run() {
 	done
 	pkill -f "qemu-system-arm.*zImage.$1 " 2>/dev/null
 	wait $pid 2>/dev/null
-	python3 "$HERE/wlops.py" "$d/access.log" > "$d/events"
+	python3 "$HERE/wlops.py" ${WLOPS:-} "$d/access.log" > "$d/events"
 	gzip -f "$d/access.log"
 }
 

@@ -5,8 +5,14 @@
 address), other D11 registers below 0x1000 (M), not the DMA, template and
 indirect ports. Step 0 is the attach.
 
+With --ac the tables are the AC-PHY's: id 0x00d, offset 0x00e, a 16-bit
+entry written to 0x00f, a 32-bit one to 0x010 (high) then 0x00f, a 48-bit
+one as three writes to 0x011, low word first; the offset steps once per
+entry, and once per read of 0x00f or of the third word of 0x011.
+
     wlops.py LOG                 one event per line: step kind addr value
     wlops.py LOG --steps 0,4     only those steps
+    wlops.py LOG --ac            an AC-PHY's tables
 """
 
 import argparse
@@ -17,11 +23,14 @@ SKIP_M = set(range(0x200, 0x300)) | {0x160, 0x164, 0x166, 0x3FC, 0x3FE,
                                      0x3D8, 0x3DA, 0x130, 0x134, 0x120}
 
 
-def events(path):
+def events(path, ac=False):
     step = 0
     phy = radio = 0
     tab = None
     shm = None
+    hi = None
+    w48 = []
+    nread48 = 0
     for line in open(path):
         f = line.split()
         if len(f) != 3 or f[0][:1] not in "RW" or not f[0][1:].isdigit():
@@ -34,8 +43,16 @@ def events(path):
         if off >= 0x1000:
             continue
         if kind != "W":
-            if off == 0x3FE and phy == 0x073 and tab is not None:
-                tab[1] += 1
+            if off == 0x3FE and tab is not None:
+                if not ac and phy == 0x073:
+                    tab[1] += 1
+                elif ac and phy == 0x00F:
+                    tab[1] += 1
+                elif ac and phy == 0x011:
+                    nread48 += 1
+                    if nread48 == 3:
+                        tab[1] += 1
+                        nread48 = 0
             continue
         if off == 0x3FC:
             phy = val & 0xFFFF
@@ -43,7 +60,30 @@ def events(path):
                 off, val = 0x3FE, val >> 16
             else:
                 continue
-        if off == 0x3FE:
+        if off == 0x3FE and ac:
+            if phy == 0x00D:
+                tab = [val, 0]
+                hi, w48, nread48 = None, [], 0
+            elif phy == 0x00E and tab is not None:
+                tab[1] = val
+                hi, w48, nread48 = None, [], 0
+            elif phy == 0x010 and tab is not None:
+                hi = val
+            elif phy == 0x00F and tab is not None:
+                v = val if hi is None else hi << 16 | val
+                hi = None
+                yield step, "T", f"{tab[0]:02x}:{tab[1]:03x}", v
+                tab[1] += 1
+            elif phy == 0x011 and tab is not None:
+                w48.append(val)
+                if len(w48) == 3:
+                    yield step, "T", f"{tab[0]:02x}:{tab[1]:03x}", \
+                        w48[2] << 32 | w48[1] << 16 | w48[0]
+                    tab[1] += 1
+                    w48 = []
+            else:
+                yield step, "P", f"{phy:03x}", val
+        elif off == 0x3FE:
             if phy == 0x072:
                 tab = [val >> 10, val & 0x3FF]
             elif phy in (0x073, 0x074) and tab is not None:
@@ -72,10 +112,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("log")
     ap.add_argument("--steps")
+    ap.add_argument("--ac", action="store_true", help="AC-PHY tables")
     a = ap.parse_args()
     keep = {int(x) for x in a.steps.split(",")} if a.steps else None
     out = sys.stdout
-    for step, kind, addr, val in events(a.log):
+    for step, kind, addr, val in events(a.log, a.ac):
         if keep is None or step in keep:
             out.write(f"{step} {kind} {addr} {val:x}\n")
 
