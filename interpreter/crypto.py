@@ -30,7 +30,10 @@ What the chip shows of it:
     without a key, reads 0x0050.
   - A start with no key loaded latches bit 15 (0x8055, then 0x8010 after the
     next writes); it stays set through later writes and starts, which do
-    nothing more, until the core is reset (a firmware reload).
+    nothing more, until a write with bit 15 set clears it (write-1-to-clear:
+    on the chip under ours, 0x8000 or 0x8055 written while it is latched
+    reads back 0x0055 / 0x0000, while 0x0000, 0x0020 and 0x0075 leave it; a
+    core reset clears it too). Cleared, the engine starts again.
   - SPR 0x1E1 steps while the frame passes (0x0003 at the start, 0x0A0B at
     the end, 0x040B / 0x080B / 0x0A0B / 0x400B / 0x4A0B in between); here
     only the first and last.
@@ -131,6 +134,12 @@ class CryptoEngine:
                 c.m.spr[SPR_WEP_CTL] = new & ~WEP_ARMED
                 self.log.append((c.clock, "TX start for the frame being sent"))
                 return
+            raw = new
+            if new & WEP_FAULT:      # write-1-to-clear: bit 15 shows the latch only
+                if self.fault:
+                    self.fault = False
+                    self.log.append((c.clock, "bit 15 written: fault cleared"))
+                new &= ~WEP_FAULT
             if new in (0x0075, 0x0000) and old == 0x0075:
                 self.active = None
             if new & WEP_START == WEP_START and new & 0x000F == ALG_AES:
@@ -138,7 +147,7 @@ class CryptoEngine:
             value = new & ~WEP_ARMED
             if self.fault:
                 value |= WEP_FAULT
-            if value != new:
+            if value != raw:
                 c.m.spr[SPR_WEP_CTL] = value
 
     def start(self, value):
