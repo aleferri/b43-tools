@@ -1,6 +1,8 @@
 #!/bin/sh
 # The guest for the bcm4708 board: DD-WRT's Northstar kernel with an
-# initramfs of init.c and wl.ko built from the same tree, as OUT/Image.
+# initramfs of init.c and wl.ko built from the same tree, as OUT/Image; the
+# tree's decompressor objects and link (OUT/zimage) for zimage.sh, and
+# bcmutils.c for nvram-image.py's CRC table.
 #
 #   DDWRT=.../src/linux/universal/linux-4.4 build.sh OUT
 #
@@ -32,4 +34,25 @@ rm -f "$DDWRT/arch/arm/boot/Image"
 $MK Image >/dev/null
 cp "$DDWRT/arch/arm/boot/Image" "$OUT/Image"
 cp "$DDWRT/System.map" "$OUT/System.map"
+cp "$DDWRT/brcm/arm/shared/bcmutils.c" "$OUT/bcmutils.c"
+
+$MK zImage >/dev/null
+rm -rf "$OUT/zimage"
+mkdir "$OUT/zimage"
+set -- $(sed -n 's|^cmd_arch/arm/boot/compressed/vmlinux := ||p' \
+	"$DDWRT/arch/arm/boot/compressed/.vmlinux.cmd")
+shift
+LD=
+while [ $# -gt 0 ]; do
+	case $1 in
+	-o) shift ;;
+	*/piggy.*.o) LD="$LD @PIGGY@" ;;
+	arch/arm/boot/compressed/*)
+		cp "$DDWRT/$1" "$OUT/zimage/"
+		LD="$LD ${1##*/}" ;;
+	*) LD="$LD $1" ;;
+	esac
+	shift
+done
+echo "$LD" > "$OUT/zimage/ld.args"
 echo "$OUT/Image"

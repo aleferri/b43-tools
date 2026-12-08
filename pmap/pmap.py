@@ -37,6 +37,13 @@ or without.
 or more of boardx.py's --set, INPUT=VALUE or INPUT=VALUE@READS, each a run
 of its own.
 
+With --northstar OUT the guest is DD-WRT's wl on the bcm4708 board
+(qemu/northstar.md): build.sh's OUT with the nvram --nvram FILE names,
+compressed once per nvram (zimage.sh); QEMU is then a qemu-system-arm.
+--nvram-map maps the nvram's numbers instead of the board's reads:
+nvram:KEY, or nvram:KEY[I] for the I-th of a comma list, each a guest with
+that one number changed.
+
 An output is a register the driver writes: PHY addr, RAD addr, SHM addr
 (the object window's index), MMIO off/bits, CFG off/bits. It changed when
 the sequence of values written to it differs from the baseline's. With
@@ -46,7 +53,8 @@ that it transmits.
 
     pmap.py QEMU TRACES BOARD [-j JOBS] [--per-read N] [--only REGEX]
 
-QEMU is the qemu-system-x86_64 with bcm-board, TRACES b43-next-traces, BOARD
+QEMU is the qemu-system-x86_64 with bcm-board (with --northstar, the
+qemu-system-arm with bcm4708), TRACES b43-next-traces, BOARD
 a board's directory in it (bcm43142-rev1/hp-2230) or a trace. The board is
 this repository's interpreter/. Of a board, the trace is its mmio-attach
 capture, the PCI IDs its wl-revinfo.txt's; of a trace, BAR0's size its first
@@ -96,6 +104,8 @@ def dma_register(off):
 CMDLINE = ("console=ttyS0 panic=-1 loglevel=4 nokaslr page_alloc.shuffle=0 "
            "randomize_kstack_offset=off")
 DONE = "== done"
+NORTHSTAR = os.path.join(HERE, "..", "qemu", "northstar")
+NORTHSTAR_DONE = "init: done"
 
 
 def frame_outputs(outputs, name, data):
@@ -284,6 +294,55 @@ def input_bits(key):
     return int(kind[4:]) if kind.startswith("mmio") else 16
 
 
+def nvram_pairs(path):
+    """The key=value lines of an nvram text."""
+    pairs = {}
+    for line in open(path):
+        key, eq, val = line.strip().partition("=")
+        if eq:
+            pairs[key] = val
+    return pairs
+
+
+def nvram_number(text):
+    """(value, bits) of a number as an nvram writes it, or None: a hex one
+    as wide as its digits, a decimal one as its value, in whole bytes."""
+    if re.fullmatch(r"0[xX][0-9A-Fa-f]+", text):
+        return int(text, 16), max(8, -(-4 * (len(text) - 2) // 8) * 8)
+    if re.fullmatch(r"[0-9]+", text):
+        v = int(text)
+        return v, max(8, -(-v.bit_length() // 8) * 8)
+    return None
+
+
+def nvram_inputs(pairs):
+    """The nvram's numbers as inputs, nvram:KEY or nvram:KEY[I] for the I-th
+    of a comma list: (key, I, value, bits) of each."""
+    out = {}
+    for key, val in pairs.items():
+        items = val.split(",")
+        for i, item in enumerate(items):
+            n = nvram_number(item)
+            if n is not None:
+                name = f"nvram:{key}" if len(items) == 1 else f"nvram:{key}[{i}]"
+                out[name] = (key, i) + n
+    return out
+
+
+def nvram_change(pairs, inputs, name, v):
+    """(key, value) of the nvram with input name changed to v, written as
+    the nvram writes the number it replaces."""
+    key, i = inputs[name][:2]
+    items = pairs[key].split(",")
+    old = items[i]
+    if old[:2].lower() == "0x":
+        digits = f"{v:0{len(old) - 2}x}"
+        items[i] = old[:2] + (digits.upper() if re.search("[A-F]", old[2:]) else digits)
+    else:
+        items[i] = str(v)
+    return key, ",".join(items)
+
+
 def diff(base, run, noise, keep=0):
     """The outputs whose sequences differ, each as (output, first index
     that differs, base value there, run value there, base count, run
@@ -319,6 +378,21 @@ def fmt_change(c):
     return s
 
 
+def northstar_zimage(args, d, zimage, nvram=()):
+    """build.sh's Image with --nvram's nvram, key=value in nvram changed,
+    compressed into zimage; d holds the Image meanwhile."""
+    image = os.path.join(d, "Image.nvram")
+    out = args.northstar
+    with open(os.path.join(d, "zimage.err"), "w") as err:
+        subprocess.run([sys.executable, os.path.join(NORTHSTAR, "nvram-image.py"),
+                        os.path.join(out, "Image"), os.path.join(out, "System.map"),
+                        os.path.join(out, "bcmutils.c"), args.nvram, image, *nvram],
+                       stdout=subprocess.DEVNULL, stderr=err, check=True)
+        subprocess.run([os.path.join(NORTHSTAR, "zimage.sh"), out, image, zimage],
+                       stdout=subprocess.DEVNULL, stderr=err, check=True)
+    os.unlink(image)
+
+
 class Runner:
     def __init__(self, args):
         self.args = args
@@ -326,9 +400,14 @@ class Runner:
         self.boardx = [sys.executable, os.path.join(HERE, "boardx.py")]
         self.work = args.work or tempfile.mkdtemp(prefix="pmap-")
         os.makedirs(self.work, exist_ok=True)
+        self.done = NORTHSTAR_DONE if args.northstar else DONE
+        if args.northstar:
+            self.zimage = os.path.join(self.work, "zImage")
+            northstar_zimage(args, self.work, self.zimage)
 
-    def run(self, name, sets=()):
-        """One boot: (status, log path, run dir)."""
+    def run(self, name, sets=(), nvram=None):
+        """One boot, with boardx.py's --set sets and the nvram's key=value
+        nvram changed: (status, log path, run dir)."""
         d = os.path.join(self.work, name)
         shutil.rmtree(d, ignore_errors=True)
         os.makedirs(d)
@@ -338,16 +417,39 @@ class Runner:
                              "--log", log, "--report", os.path.join(d, "report.txt")]
         for s in sets:
             cmd += ["--set", s]
+        if self.args.chip:
+            cmd += ["--chip", self.args.chip]
         if self.args.d11 is not None:
             cmd += ["--d11", f"{self.args.d11:#x}", "--corerev", str(self.args.corerev)]
         if self.args.hold:
             cmd += ["--hold"]
+        if self.args.northstar and nvram:
+            zimage = os.path.join(d, "zImage")
+            northstar_zimage(self.args, d, zimage, [f"{k}={v}" for k, v in nvram.items()])
         bd = subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
                               stderr=open(os.path.join(d, "boardx.err"), "w"))
         for _ in range(200):
             if os.path.exists(sock) or bd.poll() is not None:
                 break
             time.sleep(0.05)
+        console = os.path.join(d, "console.log")
+        if self.args.northstar:
+            status = self.boot_northstar(sock, console, zimage if nvram else self.zimage)
+        else:
+            status = self.boot_pc(sock, console)
+        try:
+            bd.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            bd.kill()
+        if status == "ok":
+            with open(console, errors="replace") as con:
+                text = con.read()
+            if self.done not in text:
+                status = "panic" if "Kernel panic" in text else "nodone"
+        return status, log, d
+
+    def boot_pc(self, sock, console):
+        """build-guest.sh's guest on a PC, which powers off at its end."""
         q = self.qemu + (["-L", self.args.bios] if self.args.bios else []) + [
             "-M", "pc", "-m", "512", "-nographic", "-vga", "none", "-nic", "none",
             "-no-reboot"]
@@ -356,23 +458,42 @@ class Runner:
               "-append", f"{CMDLINE} WAIT={self.args.wait:g} SCAN={int(self.args.scan)}",
               "-device", f"bcm-board,socket={sock},bar-size={self.args.bar_size:#x},"
               f"{self.args.device}"]
-        status = "ok"
-        with open(os.path.join(d, "console.log"), "w") as con:
+        with open(console, "w") as con:
             try:
                 subprocess.run(q, stdout=con, stderr=subprocess.STDOUT,
                                stdin=subprocess.DEVNULL, timeout=self.args.timeout)
             except subprocess.TimeoutExpired:
-                status = "timeout"
-        try:
-            bd.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            bd.kill()
-        if status == "ok":
-            with open(os.path.join(d, "console.log"), errors="replace") as con:
-                text = con.read()
-            if DONE not in text:
-                status = "panic" if "Kernel panic" in text else "nodone"
-        return status, log, d
+                return "timeout"
+        return "ok"
+
+    def boot_northstar(self, sock, console, zimage):
+        """init.c on the bcm4708 board, as run.sh boots it, the board on
+        PCIe 0; the guest does not stop, so QEMU does at init.c's end."""
+        q = self.qemu + ["-M", "bcm4708", "-m", "128M", "-nographic",
+                         "-icount", "shift=1,sleep=off", "-kernel", zimage,
+                         "-device", f"bcm-board,socket={sock},bus=pcie0,"
+                         f"bar-size={self.args.bar_size:#x},{self.args.device}"]
+        status = "timeout"
+        with open(console, "w") as con:
+            p = subprocess.Popen(q, stdout=con, stderr=subprocess.STDOUT,
+                                 stdin=subprocess.DEVNULL)
+            end = time.time() + self.args.timeout
+            while time.time() < end:
+                if p.poll() is not None:
+                    status = "ok"
+                    break
+                with open(console, errors="replace") as f:
+                    if self.done in f.read():
+                        status = "ok"
+                        break
+                time.sleep(1)
+            p.terminate()
+            try:
+                p.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+        return status
 
 
 def enumerate_inputs(reads, polls, per_read, only, in_polls, window):
@@ -444,15 +565,24 @@ def reads_file(path, order, reads):
     return out
 
 
-def sets_file(path, reads):
+def sets_file(path, reads, nvram):
     """The runs a file names, (input key, reads, baseline value, value) of
     each: boardx.py's --set, INPUT=VALUE or INPUT=VALUE@READS, one or more
-    per line. # starts a comment."""
+    per line, or a number of the nvram, nvram:KEY=VALUE or
+    nvram:KEY[I]=VALUE. # starts a comment."""
     runs = []
     for i, line in file_lines(path):
         for word in line.split():
             try:
                 spec, _, val = word.partition("=")
+                if spec.startswith("nvram:"):
+                    if spec not in nvram:
+                        raise ValueError("not a number of --nvram's")
+                    v = int(val, 0)
+                    if not 0 <= v < 1 << nvram[spec][3]:
+                        raise ValueError(f"not a {nvram[spec][3]}-bit value")
+                    runs.append((spec, None, nvram[spec][2], v))
+                    continue
                 val, _, at = val.partition("@")
                 key, ns = input_reads(spec + ("@" + at if at else ""), reads)
                 v = int(val, 0)
@@ -463,6 +593,16 @@ def sets_file(path, reads):
             runs.append((key, read_spec(ns) if at else None,
                          reads[key][min(ns) - 1], v))
     return runs
+
+
+def nvram_runs(args, nvram):
+    """The nvram map's runs: each number of the nvram that --only keeps,
+    with its 4 values."""
+    rx = re.compile(args.only) if args.only else None
+    return [(name, None, orig, v)
+            for name, (_, _, orig, bits) in sorted(nvram.items())
+            if not rx or rx.search(name)
+            for v in values(bits, orig, {orig}, args.spread)]
 
 
 def mapped_runs(args, reads, polls, order):
@@ -667,7 +807,18 @@ def main():
     ap.add_argument("--polls", action="store_true",
                     help="change the reads in polls only, all others as captured "
                     "(default: the other way round); out default map-BOARD-polls")
-    ap.add_argument("--timeout", type=int, default=300, help="seconds per run")
+    ap.add_argument("--chip", help="the board has this chip's backplane (boardd.py "
+                    "--chip): its models answer the attach")
+    ap.add_argument("--northstar", metavar="OUT",
+                    help="the guest is DD-WRT's wl on the bcm4708 board, build.sh's "
+                    "OUT; QEMU a qemu-system-arm")
+    ap.add_argument("--nvram", metavar="FILE",
+                    help="with --northstar, the guest's nvram: key=value lines")
+    ap.add_argument("--nvram-map", action="store_true",
+                    help="map the nvram's numbers instead of the board's reads; "
+                    "out default map-BOARD-nvram")
+    ap.add_argument("--timeout", type=int,
+                    help="seconds per run (default 300, 900 with --northstar)")
     ap.add_argument("--kvm", action="store_true",
                     help="KVM instead of TCG with -icount: faster, runs do not repeat")
     ap.add_argument("--keep", action="store_true", help="keep each run's directory")
@@ -678,9 +829,25 @@ def main():
                       args.polls):
         ap.error("--sets names its runs: no --per-read, --only, --from, --to, "
                  "--reads, --spread or --polls")
+    if bool(args.northstar) != bool(args.nvram):
+        ap.error("--northstar and --nvram go together")
+    if args.northstar and (args.scan or args.wait is not None or args.kvm or
+                           args.kernel or args.initrd or args.bios):
+        ap.error("--northstar boots init.c: no --scan, --wait, --kvm, --kernel, "
+                 "--initrd or --bios")
+    if args.nvram_map and not args.nvram:
+        ap.error("--nvram-map maps --nvram's numbers")
+    if args.nvram_map and (args.sets or args.per_read or args.first is not None or
+                           args.last is not None or args.reads or args.polls):
+        ap.error("--nvram-map changes no read: no --sets, --per-read, --from, "
+                 "--to, --reads or --polls")
     args.out_given = args.out is not None
     if args.wait is None:
         args.wait = 2 if args.scan else 0
+    if args.timeout is None:
+        args.timeout = 900 if args.northstar else 300
+    nvram = nvram_pairs(args.nvram) if args.nvram else {}
+    nvram_in = nvram_inputs(nvram)
 
     args.trace = board_trace(args.traces, args.board)
     args.device = args.device or board_device(args.trace)
@@ -694,11 +861,14 @@ def main():
                                            args.board.strip(os.sep)).replace(os.sep, "-")
     if args.polls and not args.out_given:
         args.out += "-polls"
-    args.kernel, args.initrd = guest(args)
-    if args.scan and b"bin/wscan" not in gzip.open(args.initrd).read():
-        sys.exit(f"pmap: {args.initrd} has no wscan: build-guest.sh builds it, "
-                 f"delete {cache_dir('guest')} or give --initrd")
-    args.bios = firmware(args)
+    if args.nvram_map and not args.out_given:
+        args.out += "-nvram"
+    if not args.northstar:
+        args.kernel, args.initrd = guest(args)
+        if args.scan and b"bin/wscan" not in gzip.open(args.initrd).read():
+            sys.exit(f"pmap: {args.initrd} has no wscan: build-guest.sh builds it, "
+                     f"delete {cache_dir('guest')} or give --initrd")
+        args.bios = firmware(args)
     print(f"pmap: {args.trace}, {args.device}, BAR0 {args.bar_size:#x}, "
           f"out {args.out}", flush=True)
 
@@ -732,6 +902,7 @@ def main():
                    "polls": {k: read_spec(v) for k, v in sorted(polls.items())}},
                   f, indent=1)
     in_polls = ("changed where --sets names them" if args.sets else
+                "left as captured, the nvram's numbers changed" if args.nvram_map else
                 "the only ones changed" if args.polls else "left as captured")
     print(f"pmap: {len(reads)} registers read, {len(base_out)} written, "
           f"{len(noise)} of them noise: {', '.join(sorted(noise)) or '-'}; "
@@ -743,8 +914,9 @@ def main():
         for i, (key, n) in enumerate(order, 1):
             f.write(f"{i}\t{key}\t{n}\t{reads[key][n - 1]:x}\t"
                     f"{'poll' if n in polls.get(key, ()) else ''}\n")
-    runs = sets_file(args.sets, reads) if args.sets else \
-        mapped_runs(args, reads, polls, order)
+    runs = (sets_file(args.sets, reads, nvram_in) if args.sets else
+            nvram_runs(args, nvram_in) if args.nvram_map else
+            mapped_runs(args, reads, polls, order))
     print(f"pmap: {len(runs)} runs", flush=True)
     if args.dry_run:
         for key, n, orig, v in runs:
@@ -769,7 +941,11 @@ def main():
 
     def one(item):
         i, (key, n, orig, v) = item
-        status, log, d = runner.run(f"r{i}", [f"{key}={v:#x}" + (f"@{n}" if n else "")])
+        if key.startswith("nvram:"):
+            k, text = nvram_change(nvram, nvram_in, key, v)
+            status, log, d = runner.run(f"r{i}", nvram={k: text})
+        else:
+            status, log, d = runner.run(f"r{i}", [f"{key}={v:#x}" + (f"@{n}" if n else "")])
         changed = []
         if status == "ok":
             changed = diff(base_out, parse_log(log)[1], noise, args.diffs)

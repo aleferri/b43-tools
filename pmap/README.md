@@ -43,7 +43,9 @@ its interface is up, so that it transmits its probe requests, and waits
 - b43-next-traces;
 - Python 3, and for the guest's first build curl, dpkg-deb (or ar and tar),
   zstd, cpio, make and gcc: the host's `gcc`, not the `gcc-13` Ubuntu's
-  headers name, or `CC=gcc-14` in the environment.
+  headers name, or `CC=gcc-14` in the environment;
+- with `--northstar`, `build.sh`'s directory, `xz` and the cross binutils
+  (`arm-linux-gnueabi-`, or `CROSS_COMPILE`) for `zimage.sh`.
 
 ## Running it
 
@@ -117,6 +119,40 @@ randomizes, the DMA rings' addresses, differs between the `--baselines`
 (default 3), and those outputs are left out of every comparison: they are
 listed in `baseline.json`. `--kvm` is faster but runs do not repeat, so more
 outputs fall out as noise.
+
+`--chip NAME` gives the board that chip's backplane (`boardd.py --chip`),
+whose models answer what the driver reads before a capture starts.
+
+## On the Northstar board
+
+With `--northstar OUT` the guest is DD-WRT's `wl` 7.14.164.18 on the
+bcm4708 board (`../qemu/northstar.md`) instead of `broadcom-sta` on a PC:
+`build.sh`'s `OUT`, the nvram `--nvram FILE`'s `key=value` lines, the board
+on PCIe 0 as `run.sh` puts it, QEMU a `qemu-system-arm` with `bcm4708`. A
+run ends at `init.c`'s `init: done`, `--timeout` 900 s by default. `wl`
+takes the radio's variables from the nvram, so a chip without SROM, as the
+R7000's 4360, attaches there.
+
+`--nvram-map` changes the nvram instead of the board's reads: each number in
+it is an input, `nvram:KEY`, or `nvram:KEY[I]` for the I-th of a comma list,
+with 4 values as a register's, its width a hex number's digits or a decimal
+one's value, in whole bytes; written back as it was (`0xFF32` stays 4
+uppercase digits). Each run compresses its own `zImage` (`zimage.sh`, about a
+second). `--only '^nvram:pci/1/1/'` keeps the radio's; the default `--out` is
+`map-BOARD-nvram`. `--sets` takes `nvram:KEY=VALUE` too.
+
+```sh
+./pmap.py qemu-system-arm ../../b43-next-traces cold-2g6.mmiotrace -j 16 \
+    --northstar OUT --nvram r7000-guest.txt --chip 4360 \
+    --device device-id=0x43a1,subsys-vendor=0x14e4,subsys-id=0x0661,revision=3 \
+    --nvram-map --only '^nvram:pci/1/1/'
+```
+
+`cold-2g6.mmiotrace` is `wmt2mmiotrace.py`'s of the R7000's
+`mmio-cold-2g6`; `r7000-guest.txt` the `pci/1/1/` lines of its `nvram.txt`
+with `qemu_chanspec=6 boardnum=32 boardrev=0x1301 boardtype=0x0665` and a
+MAC for `pci/1/1/macaddr`. The R7000's `wl-revinfo.txt` lists both radios,
+so `--device` names the 2.4 GHz one.
 
 ## What it writes
 

@@ -82,8 +82,10 @@ RAM 128 MB at 0 and at 0x80000000, every 128 MB up to 1 GB, so that
 when the buffer holds a header with a good CRC. The buffer is `__initdata`,
 part of the image the decompressor writes, so it cannot be loaded beside the
 kernel: `nvram-image.py` writes the header and the `name=value` strings into
-the uncompressed `Image` at the symbol's offset, and `nvram.sh` has the tree
-compress that into a `zImage`. `wl` takes the 4331's variables from
+the uncompressed `Image` at the symbol's offset, and `zimage.sh` compresses
+that into a `zImage` with the tree's decompressor, which `build.sh` keeps in
+`OUT/zimage`: no tree and no `make`, about a second (`xz` with the tree's
+filters at its lowest preset instead of `-9e`). `wl` takes the 4331's variables from
 `pci/1/1/` (domain 1, bus 1) and the board's `boardrev` and `boardtype` from
 the global ones: without `boardrev` the attach stops after the D11's MACCONTROL
 check.
@@ -133,8 +135,8 @@ no beacon reaches the PHY (`sent 0` in the report).
 ## Running it
 
     # QEMU with the board: README.md
-    export DDWRT=.../src/linux/universal/linux-4.4 QEMU=.../qemu-system-arm
-    northstar/build.sh OUT
+    export QEMU=.../qemu-system-arm
+    DDWRT=.../src/linux/universal/linux-4.4 northstar/build.sh OUT
     northstar/nvram.sh OUT v2 r6400v2-nvram-radios.txt qemu_chanspec=6 \
         boardrev=0x1601 boardtype=0x0646 pci/1/1/macaddr=02:00:00:43:31:01
     northstar/wmt2mmiotrace.py attach-2g6-20.bin 0x08000000 0x4000 > attach.mmiotrace
@@ -151,6 +153,9 @@ The capture gives what the models leave: the R6400 v2's attach captures
 (`cold-attach.sh`) start with the trap armed, after the EROM scan, which the
 models answer. `replay`'s cursor does not follow them for that reason: its
 "capture N of M" says nothing here.
+
+`pmap.py --northstar OUT` maps `wl` on this board, its reads of the board
+or the nvram's numbers (`../pmap/README.md`).
 
 ## What it has given
 
