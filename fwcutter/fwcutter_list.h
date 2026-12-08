@@ -1130,12 +1130,12 @@ static struct extract _a95075cd047cb2a19502ead34c80314a[] =
 /*	{ .name = "sslpn1initvals27", .offset = 0x12F8F8, .type = EXT_IV, .length = 0x0 }, */
 	{ .name = "lp2bsinitvals19", .offset = 0x14FD88, .type = EXT_IV, .length = 0x118 },
 	{ .name = "sslpn3bsinitvals21", .offset = 0x153AE8, .type = EXT_IV, .length = 0x118 },
-	{ .name = "ucode16_sslpn", .offset = 0x15EE94, .type = EXT_UCODE_3, .length = 0x883A },
-/*	{ .name = "ucode25_lcn", .offset = 0x141CC4, .type = EXT_UCODE_3, .length = 0x1 }, */
-	{ .name = "ucode21_sslpn", .offset = 0x19F0A0, .type = EXT_UCODE_3, .length = 0x8879 },
+	{ .name = "ucode16_sslpn", .offset = 0x15EE94, .type = EXT_UCODE_3_PACKED, .length = 0x883A },
+/*	{ .name = "ucode25_lcn", .offset = 0x141CC4, .type = EXT_UCODE_3_PACKED, .length = 0x1 }, */
+	{ .name = "ucode21_sslpn", .offset = 0x19F0A0, .type = EXT_UCODE_3_PACKED, .length = 0x8879 },
 	{ .name = "lp0bsinitvals14", .offset = 0x1C31D8, .type = EXT_IV, .length = 0x118 },
 /*	{ .name = "b0g0initvals9", .offset = 0x1C03B8, .type = EXT_IV, .length = 0x0 }, */
-	{ .name = "ucode20_sslpn", .offset = 0x18FA30, .type = EXT_UCODE_3, .length = 0x8825 },
+	{ .name = "ucode20_sslpn", .offset = 0x18FA30, .type = EXT_UCODE_3_PACKED, .length = 0x8825 },
 	/* ucode minor version at offset 0x149594 */
 /*	{ .name = "a0g1bsinitvals9", .offset = 0x1C03E0, .type = EXT_IV, .length = 0x0 }, */
 	{ .name = "lp1initvals20", .offset = 0x151DB8, .type = EXT_IV, .length = 0xE60 },
@@ -1143,11 +1143,11 @@ static struct extract _a95075cd047cb2a19502ead34c80314a[] =
 	{ .name = "lp2initvals19", .offset = 0x14F038, .type = EXT_IV, .length = 0xD48 },
 	{ .name = "n2bsinitvals19", .offset = 0x14E0A8, .type = EXT_IV, .length = 0x118 },
 	{ .name = "sslpn4bsinitvals22", .offset = 0x1558A8, .type = EXT_IV, .length = 0x118 },
-	{ .name = "ucode16_sslpn_nobt", .offset = 0x1676D4, .type = EXT_UCODE_3, .length = 0x71B2 },
+	{ .name = "ucode16_sslpn_nobt", .offset = 0x1676D4, .type = EXT_UCODE_3_PACKED, .length = 0x71B2 },
 	{ .name = "n1bsinitvals20", .offset = 0x150D10, .type = EXT_IV, .length = 0x118 },
 	{ .name = "n1initvals20", .offset = 0x14FEA8, .type = EXT_IV, .length = 0xE60 },
 /*	{ .name = "b0g0bsinitvals5", .offset = 0x1C0390, .type = EXT_IV, .length = 0x0 }, */
-	{ .name = "ucode22_sslpn", .offset = 0x1AEB64, .type = EXT_UCODE_3, .length = 0x81F7 },
+	{ .name = "ucode22_sslpn", .offset = 0x1AEB64, .type = EXT_UCODE_3_PACKED, .length = 0x81F7 },
 	{ .name = "ucode4", .offset = 0x1C41F8, .type = EXT_UCODE_1, .length = 0x4F68 },
 /*	{ .name = "b0g0initvals4", .offset = 0x1C0368, .type = EXT_IV, .length = 0x0 }, */
 /*	{ .name = "b0g0initvals13", .offset = 0x1C2690, .type = EXT_IV, .length = 0x0 }, */
@@ -1172,7 +1172,7 @@ static struct extract _a95075cd047cb2a19502ead34c80314a[] =
 	{ .name = "lcn2initvals24", .offset = 0x12A0F8, .type = EXT_IV, .length = 0xDA8 },
 	{ .name = "lcn0initvals26", .offset = 0x12BED8, .type = EXT_IV, .length = 0xD60 },
 	{ .name = "n0absinitvals11", .offset = 0x1C10C0, .type = EXT_IV, .length = 0x118 },
-	{ .name = "ucode21_sslpn_nobt", .offset = 0x1A7920, .type = EXT_UCODE_3, .length = 0x723E },
+	{ .name = "ucode21_sslpn_nobt", .offset = 0x1A7920, .type = EXT_UCODE_3_PACKED, .length = 0x723E },
 	{ .name = "ucode26_mimo", .offset = 0x141CCC, .type = EXT_UCODE_3, .length = 0x78B0 },
 	{ .name = "n2initvals19", .offset = 0x14D358, .type = EXT_IV, .length = 0xD48 },
 	{ .name = "sslpn3initvals21", .offset = 0x152D40, .type = EXT_IV, .length = 0xDA0 },
@@ -1190,14 +1190,14 @@ static struct extract _a95075cd047cb2a19502ead34c80314a[] =
 /*	{ .name = "a0g0bsinitvals4", .offset = 0x1C0380, .type = EXT_IV, .length = 0x0 }, */
 /*	{ .name = "n0initvals25", .offset = 0x12BEC8, .type = EXT_IV, .length = 0x0 }, */
 /*	{ .name = "a0g1initvals5", .offset = 0x1C03A0, .type = EXT_IV, .length = 0x0 }, */
-	{ .name = "ucode24_lcn", .offset = 0x139214, .type = EXT_UCODE_3, .length = 0x8AA2 },
+	{ .name = "ucode24_lcn", .offset = 0x139214, .type = EXT_UCODE_3_PACKED, .length = 0x8AA2 },
 	{ .name = "n0initvals17", .offset = 0x14C508, .type = EXT_IV, .length = 0xD28 },
 	{ .name = "n0bsinitvals16", .offset = 0x14A448, .type = EXT_IV, .length = 0x118 },
 /*	{ .name = "b0g0bsinitvals4", .offset = 0x1C0370, .type = EXT_IV, .length = 0x0 }, */
 	{ .name = "lp0initvals15", .offset = 0x1C32F8, .type = EXT_IV, .length = 0xDD8 },
 /*	{ .name = "b0g0initvals5", .offset = 0x1C0388, .type = EXT_IV, .length = 0x0 }, */
 /*	{ .name = "a0g0initvals4", .offset = 0x1C0378, .type = EXT_IV, .length = 0x0 }, */
-	{ .name = "ucode20_sslpn_nobt", .offset = 0x19825C, .type = EXT_UCODE_3, .length = 0x6E40 },
+	{ .name = "ucode20_sslpn_nobt", .offset = 0x19825C, .type = EXT_UCODE_3_PACKED, .length = 0x6E40 },
 	{ .name = "lcn1initvals24", .offset = 0x129228, .type = EXT_IV, .length = 0xDA8 },
 	{ .name = "sslpn0initvals16", .offset = 0x14A568, .type = EXT_IV, .length = 0xEA8 },
 /*	{ .name = "a0g1initvals13", .offset = 0x1C26A0, .type = EXT_IV, .length = 0x0 }, */
@@ -1209,7 +1209,7 @@ static struct extract _a95075cd047cb2a19502ead34c80314a[] =
 	{ .name = "lcn2bsinitvals24", .offset = 0x12AEA8, .type = EXT_IV, .length = 0x118 },
 	{ .name = "lp0bsinitvals13", .offset = 0x1C2570, .type = EXT_IV, .length = 0x118 },
 	{ .name = "n0initvals16", .offset = 0x149598, .type = EXT_IV, .length = 0xEA8 },
-	{ .name = "ucode19_sslpn_nobt", .offset = 0x188FE0, .type = EXT_UCODE_3, .length = 0x6A49 },
+	{ .name = "ucode19_sslpn_nobt", .offset = 0x188FE0, .type = EXT_UCODE_3_PACKED, .length = 0x6A49 },
 /*	{ .name = "b0g0bsinitvals9", .offset = 0x1C03C0, .type = EXT_IV, .length = 0x0 }, */
 	{ .name = "ucode11", .offset = 0x1D4D2C, .type = EXT_UCODE_2, .length = 0x7D80 },
 	{ .name = "lp0initvals16", .offset = 0x14B538, .type = EXT_IV, .length = 0xEA8 },
@@ -1218,14 +1218,14 @@ static struct extract _a95075cd047cb2a19502ead34c80314a[] =
 /*	{ .name = "lcn2bsinitvals25", .offset = 0x12BEC0, .type = EXT_IV, .length = 0x0 }, */
 /*	{ .name = "a0g0initvals9", .offset = 0x1C03C8, .type = EXT_IV, .length = 0x0 }, */
 	{ .name = "lcn0bsinitvals24", .offset = 0x129108, .type = EXT_IV, .length = 0x118 },
-	{ .name = "ucode19_sslpn", .offset = 0x180F64, .type = EXT_UCODE_3, .length = 0x8076 },
+	{ .name = "ucode19_sslpn", .offset = 0x180F64, .type = EXT_UCODE_3_PACKED, .length = 0x8076 },
 /*	{ .name = "lcn1initvals25", .offset = 0x12BEA8, .type = EXT_IV, .length = 0x0 }, */
 /*	{ .name = "ucode30_mimo", .offset = 0x149588, .type = EXT_UCODE_3, .length = 0x4 }, */
 /*	{ .name = "n16bsinitvals30", .offset = 0x12F910, .type = EXT_IV, .length = 0x0 }, */
 	/* ucode minor version at offset 0x128354 */
 /*	{ .name = "ucode25_mimo", .offset = 0x141CBC, .type = EXT_UCODE_3, .length = 0x4 }, */
 	{ .name = "ucode24_mimo", .offset = 0x12F918, .type = EXT_UCODE_3, .length = 0x98F8 },
-/*	{ .name = "ucode27_sslpn", .offset = 0x149580, .type = EXT_UCODE_3, .length = 0x1 }, */
+/*	{ .name = "ucode27_sslpn", .offset = 0x149580, .type = EXT_UCODE_3_PACKED, .length = 0x1 }, */
 	{ .name = "lp0initvals13", .offset = 0x1C11E0, .type = EXT_IV, .length = 0x1388 },
 /*	{ .name = "a0g0bsinitvals5", .offset = 0x1C03A8, .type = EXT_IV, .length = 0x0 }, */
 	/* ucode minor version at offset 0x1c0364 */
