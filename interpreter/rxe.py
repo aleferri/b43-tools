@@ -37,7 +37,11 @@ b43_plcp_hdr6), then the MPDU with its FCS. From rx_frame(), in chip time:
               not pass through that state at their end.
               SPR_RXE_ENCODING bit 13 for OFDM, and on arch15 bits 10..12 the
               frame format the ucode tells 0..3 apart by (ucode29_mimo
-              0x07E5; 0 makes it CCK): 1 for OFDM.
+              0x07E5; 0 makes it CCK): 1 for OFDM. Before corerev 40, bit 9
+              for an A-MPDU's MPDUs: with it ucode24_lcn reads SPR 0x02B for
+              the next one (784.2 0x07D5, 610.812 0x07E6) and answers with a
+              Block Ack (610.812 0x08DB, 0x097A..0x0982); without it, an ACK
+              to each. A hypothesis.
               The PHY's six RX status words: SPR_RXE_PHYRXSTAT0..3 and SPR
               0x022/0x023 (spr.inc's SPR_RXE_0x44/0x46), which ucode42 copies
               to RX header words 2..7 and ucode30_mimo, 2..5. On corerev 40+
@@ -307,6 +311,7 @@ SPR_RXE_DMA40, DMA40_ON = 0x290, 0x0001
 FRAMELEN_SHORT = {30: 2}        # corerev: bytes SPR_RXE_FRAMELEN never counts
 STATUS_COPIED, STATUS_PLCP, STATUS_DATA = 0x4000, 0x1000, 0x2000
 ENCODING_OFDM = 0x2000
+ENCODING_AMPDU = 0x0200         # before corerev 40
 PLCP_LEN = 6
 PHYTYPE_HT, PHYTYPE_LCN40, PHYTYPE_AC = 0x7, 0xA, 0xB   # PHY register 0 bits 8..11, b43.h's B43_PHYTYPE_*
 FIFO_BYTES_PER_US = 400       # the push's copy to the FIFO, a model
@@ -538,6 +543,9 @@ class RxEngine:
                 # tells 0..3 apart by; 1 (OFDM) for OFDM here, a model.
                 spr[SPR_RXE_ENCODING] = spr[SPR_RXE_ENCODING] & ~0x1C00 | \
                     ((f.ftype if f.ftype is not None else int(f.ofdm)) << 10)
+            if c.hw.corerev < 40:
+                spr[SPR_RXE_ENCODING] = spr[SPR_RXE_ENCODING] & ~ENCODING_AMPDU | \
+                    (ENCODING_AMPDU if f.behind or f.member else 0)
             if c.hw.corerev >= 40:
                 # A legacy / HT frame comes on the control sub-band (the lowest under the default chanspec 0xE02A), a VHT
                 # one here on all four: ucode42 (784.2) answers at the bandwidth they span (its response's PHY control word 0
