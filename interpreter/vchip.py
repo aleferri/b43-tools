@@ -292,6 +292,11 @@ class Chip:
         self.m.stall_threshold = float("inf")
         self.m.observer = self.observe
         self.m.on_eoi = self.eoi
+        # Out of reset: brcmsmac's initvals for 610.812 leave it. Its
+        # ucode24_lcn reads the copy at SHM 0x6BC up to byte 38 (0x0814,
+        # [0x12,off1]) and keeps its Block Ack bitmap at 0x710 (0x0995), 168
+        # bytes on: the value is between the two, the largest a hypothesis.
+        self.m.spr[rxe.SPR_RXE_COPY_LEN] = 0xA8
         self.tx = tx                    # (ifs, start, done) or None
         self.events = set()             # raised conditions held until EOI
         self.beacons = []               # corerev 40+: (clock, sub-band, the primary's)
