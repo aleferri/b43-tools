@@ -117,6 +117,8 @@ CONDREG_BRC = 0x40              # condition register 4 mirrors SPR_BRC
 CONDREG_PSM = 0x50              # condition register 5 mirrors SPR_PSM_COND
 SPR_BRC, SPR_TXE0_CTL = 0x048, 0x080
 SPR_IFS_SLOT, SPR_IFS_BKOFFDELAY = 0x142, 0x145
+SPR_RNG = 0x12D                 # b43's B43_MMIO_RNG, OpenFWWF's SPR_TSF_Random
+RNG_SEED, RNG_TAPS = 0xACE1, 0xB400
 IFS_SLOT_BASE = 510             # b43_set_slot_time(): SPR_IFS_SLOT = 510 + the slot time in us
 SIFS_US = 10                    # 2.4 GHz
 SPR_PSM_COND = 0x06C            # spr.inc: "PSM external condition bits"
@@ -321,6 +323,7 @@ class Chip:
         self.time_decided = {}          # TSF word -> step of the last decision on it
         self.time_opaque = {}           # TSF word -> step of the last such decision but a compare
         self.time_compares = {}         # pc -> (step, TSF word, other operand's location, its value)
+        self.rng = RNG_SEED             # SPR_RNG, a 16-bit LFSR stepped at each read
         self.ucode_writes = None        # locations the instruction being run wrote
         self.inits = inits or []
         self.inits_state = "wait" if self.inits else "none"   # wait, due, done
@@ -1010,6 +1013,9 @@ class Chip:
         if reads_gpt and any(d is not None for d in self.gpt_due):
             self.gpt_publish()
             self.clock_read_at = self.timed_read_at = self.steps
+        if SPR_RNG in sprs:
+            self.rng = self.rng >> 1 ^ (RNG_TAPS if self.rng & 1 else 0)
+            self.m.spr[SPR_RNG] = self.rng
         taint = self.time_taint
         tracked = reads_tsf or taint
         if tracked:
