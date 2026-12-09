@@ -243,6 +243,8 @@ def read_codewords(path: str, top: int) -> list[int]:
     data = open(path, "rb").read()
     payload = strip_fw_header(data, 'u')
     data = data if payload is None else payload
+    if len(data) < 7:
+        raise ValueError(f"{path}: no instructions ({len(data)} bytes)")
     fits = [unpack(data) for size, unpack in ((8, unpack_words8), (7, unpack_words7))
             if len(data) % size == 0]
     fits = [words for words in fits if not any(w >> top for w in words)]

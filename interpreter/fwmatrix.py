@@ -45,10 +45,10 @@ import vchip
 
 # Initvals name prefix -> PHY type (b43.h's B43_PHYTYPE_*), and the prefixes
 # that go with the PHY named in a ucode file name.
-PHY_TYPE = {"n": 0x04, "lp": 0x05, "sslpn": 0x06, "ht": 0x07, "lcn": 0x08, "lcn40": 0x0A,
-            "ac": 0x0B}
+PHY_TYPE = {"a0g": 0x00, "b0g": 0x02, "n": 0x04, "lp": 0x05, "sslpn": 0x06, "ht": 0x07,
+            "lcn": 0x08, "lcn40": 0x0A, "ac": 0x0B}
 PREFIXES = {"mimo": ("n", "ht"), "lp": ("lp",), "sslpn": ("sslpn",), "lcn": ("lcn",),
-            "lcn40": ("lcn40",), "": ("n", "ac")}
+            "lcn40": ("lcn40",), "": ("b0g", "a0g", "lp", "n", "ac")}
 
 BOOT = """\
 cpu0 MAC.MCTRL val=0x00000404
@@ -79,7 +79,7 @@ def ucodes(fwdir):
 def initvals(fwdir, corerev, phy):
     """(PHY type, [initvals, bsinitvals]) for each set of this corerev."""
     for name in sorted(os.listdir(fwdir)):
-        m = re.fullmatch(r"(lcn40|[a-z]+?)(\d+)initvals(\d+)\.fw", name)
+        m = re.fullmatch(r"(lcn40|a0g|b0g|[a-z]+?)(\d+)initvals(\d+)\.fw", name)
         if m and int(m.group(3)) == corerev and m.group(1) in PREFIXES[phy]:
             bs = os.path.join(fwdir, name.replace("initvals", "bsinitvals"))
             sets = [os.path.join(fwdir, name)] + ([bs] if os.path.exists(bs) else [])
@@ -193,7 +193,11 @@ def main():
         if args.only and name[:-3] not in args.only:
             continue
         path = os.path.join(args.fwdir, name)
-        hw = core.for_corerev(corerev)
+        try:
+            hw = core.for_corerev(corerev)
+        except ValueError as e:
+            print(f"{name}: {e}, skipped")
+            continue
         prog = hw.isa.load_program(path)
         payload = os.path.getsize(path) - psmlib.FW_HEADER.size
         packing = 8 if payload == 8 * len(prog) else 7

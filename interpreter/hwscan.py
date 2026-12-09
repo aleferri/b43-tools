@@ -114,13 +114,17 @@ def main():
     args = ap.parse_args()
 
     m = re.match(r"ucode(\d+)", os.path.basename(args.blob))
-    hw = core.for_corerev(args.corerev or (int(m.group(1)) if m else 42))
+    try:
+        hw = core.for_corerev(args.corerev or (int(m.group(1)) if m else 42))
+        prog = hw.isa.load_program(args.blob)
+    except ValueError as e:
+        raise SystemExit(str(e))
     try:
         label = CondMap.load(args.cond_inc).label
     except FileNotFoundError:
         label = lambda sel: ""
     names, sprs, conds_by = spr_names(), spr_answers(hw), cond_answers(hw)
-    waits, conds = scan(hw.isa.load_program(args.blob))
+    waits, conds = scan(prog)
 
     pcs = lambda at: " ".join(f"{pc:04x}" for pc in at[:4]) + (" ..." if len(at) > 4 else "")
     print(f"{args.blob}: corerev {hw.corerev}{' (assumed profile)' if hw.assumed else ''}")
