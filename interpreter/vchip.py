@@ -90,7 +90,9 @@ event(text), if given, sees each DMA descriptor (dma.py) and each frame the
 TX engine hands to the PHY: "AIR fifo bytes".
 settle() runs the PSM until idle: back at a (pc, call stack, carry, raised
 conditions) with no net change and no read since of the TSF or of a device
-waiting on a timer. wait() and advance()
+waiting on a timer; or with TSF reads whose values decided nothing (a jump,
+an SPR write, an address) and changed only values derived from them, as
+the LP and LCN ucode's main loops do. wait() and advance()
 let time pass, the clock jumping to the next TBTT while the ucode is idle;
 advance() does not run an idle PSM again until the host writes.
 """
@@ -117,6 +119,8 @@ SPR_BRC, SPR_TXE0_CTL = 0x048, 0x080
 SPR_PSM_COND = 0x06C            # spr.inc: "PSM external condition bits"
 SPR_TSF_WORD0 = 0x119           # SPR_TSF_WORD0..3, MMIO 0x632..0x638
 TSF_SPRS = range(SPR_TSF_WORD0, SPR_TSF_WORD0 + 4)
+COMPARES = {"je", "jne", "jl", "jge", "jg", "jle", "jls", "jges", "jgs", "jles",
+            "jdn", "jdpz", "jdp", "jdnz"}    # psmlib's jumps on a comparison, not on bits
 TSF_TIMERLOW, TSF_TIMERHIGH = 0x180, 0x184
 TSF_CFPREP, TSF_CFPSTART, CFPREP_CBI_SHIFT = 0x188, 0x18C, 6
 COND_TBTT = 0x2C                # OpenFWWF's COND_TX_TBTTEXPIRE
@@ -309,6 +313,12 @@ class Chip:
         self.tbtt_us, self.next_tbtt = 0, None
         self.clock_read_at = -1         # step of the last ucode read of something timed
         self.tsf_read_at = -1           # step of the last ucode read of the TSF
+        self.timed_read_at = -1         # step of the last ucode read of a timer or timed device
+        self.time_taint = {}            # location -> lowest TSF word its value derives from
+        self.time_decided = {}          # TSF word -> step of the last decision on it
+        self.time_opaque = {}           # TSF word -> step of the last such decision but a compare
+        self.time_compares = {}         # pc -> (step, TSF word, other operand's location, its value)
+        self.ucode_writes = None        # locations the instruction being run wrote
         self.inits = inits or []
         self.inits_state = "wait" if self.inits else "none"   # wait, due, done
         self.running = False
@@ -852,8 +862,74 @@ class Chip:
         f = self.rxe.frame
         return self.rxe.on_air() or (f is not None and bool(f.behind))
 
+    def derived_word(self, ins):
+        """The lowest TSF word a value ins reads derives from, or None; an
+        address taken from such a value is a decision on it."""
+        m, taint, words = self.m, self.time_taint, []
+        for op in (ins.op0, ins.op1):
+            if op is None or op.kind == "imm":
+                continue
+            if op.kind == "spr" and op.value in TSF_SPRS and self.mhz:
+                words.append(op.value - SPR_TSF_WORD0)
+                continue
+            if op.kind == "imem":
+                word = taint.get(("spr", psmlib.SPR_OFFSET0 + op.idxreg))
+                if word is not None:
+                    self.time_decided[word] = self.steps
+            word = taint.get(m.location(op))
+            if word is not None:
+                words.append(word)
+        return min(words) if words else None
+
+    def tsf_compare(self, ins):
+        """(TSF word, other operand's location or None, its value) of a
+        compare of a TSF word read directly with another operand, else None."""
+        ops = (ins.op0, ins.op1)
+        tsf = [i for i, op in enumerate(ops) if op is not None and op.kind == "spr" and op.value in TSF_SPRS]
+        if len(tsf) != 1:
+            return None
+        other = ops[1 - tsf[0]]
+        loc = None if other.kind == "imm" else self.m.location(other)
+        return ops[tsf[0]].value - SPR_TSF_WORD0, loc, self.m.read(other)
+
+    def tsf_reaches(self, word, values=None):
+        """The clock at which TSF word `word` next holds one of `values`, or
+        next changes."""
+        shift = 16 * word
+        now = self.tsf() >> shift
+        ahead = 1 if values is None else min((v - now) % 0x10000 or 0x10000 for v in values)
+        return self.tsf_clock + (((now + ahead) << shift) - self.tsf_base) * self.mhz
+
+    def time_bound(self, since, changes_at):
+        """Until when the decisions made since step `since` on values
+        derived from the TSF hold: None if there were none, False if that is
+        not known, else the clock. One on a TSF word above the lowest holds
+        until that word changes; a compare of a TSF word with a value the
+        cycle leaves alone until the word comes next to the value, to its
+        opposite (a signed difference) or to 0 (an unsigned one)."""
+        wakes = []
+        for word, at in self.time_decided.items():
+            if at < since or self.time_opaque.get(word, -1) < since:
+                continue
+            if word == 0:
+                return False
+            wakes.append(self.tsf_reaches(word))
+        changed = {loc for loc, _old in self.changes[changes_at:]}
+        for at, word, loc, value in self.time_compares.values():
+            if at < since:
+                continue
+            if loc in changed:
+                return False
+            near = {(value + d) & 0xFFFF for base in (0, 0x8000) for d in (base - 1, base, base + 1)}
+            wakes.append(self.tsf_reaches(word, near | {0xFFFF, 0, 1}))
+        return min(wakes) if wakes else None
+
     def observe(self, loc, old, new):
         kind, n = loc
+        if self.ucode_writes is not None:
+            self.ucode_writes.append(loc)
+        elif self.time_taint:
+            self.time_taint.pop(loc, None)
         final = new
         if kind == "spr" and n == SPR_MAC_CMD:
             final = old & ~new
@@ -903,6 +979,9 @@ class Chip:
         ins = prog[pc]
         if self.prog_info is None:
             self.prog_info = [self.instruction_info(i) for i in prog]
+            self.prog_branch = [i.mnem.startswith("j") and i.mnem not in ("jext", "jnext")
+                                for i in prog]
+            self.prog_compare = [i.mnem in COMPARES for i in prog]
         reads_tsf, sprs, is_ext, is_nap, reads_gpt = self.prog_info[pc]
         self.raise_events()
         if reads_tsf and self.mhz:
@@ -910,7 +989,13 @@ class Chip:
             self.clock_read_at = self.tsf_read_at = self.steps
         if reads_gpt and any(d is not None for d in self.gpt_due):
             self.gpt_publish()
-            self.clock_read_at = self.steps
+            self.clock_read_at = self.timed_read_at = self.steps
+        taint = self.time_taint
+        tracked = reads_tsf or taint
+        if tracked:
+            derived = self.derived_word(ins)
+            compare = self.tsf_compare(ins) if derived is not None and self.prog_compare[pc] else None
+            self.ucode_writes = []
         if is_ext:
             self.conditions()
             self.stamp_events()
@@ -926,6 +1011,19 @@ class Chip:
             self.stopped = f"{type(e).__name__} at {pc:#x}: {e}"
             self.running = False
             return False
+        if tracked:
+            writes, self.ucode_writes = self.ucode_writes, None
+            for loc in writes:
+                if derived is None:
+                    taint.pop(loc, None)
+                else:
+                    taint[loc] = derived
+            if derived is not None and (self.prog_branch[pc] or any(k == "spr" for k, _n in writes)):
+                self.time_decided[derived] = self.steps
+                if compare is None:
+                    self.time_opaque[derived] = self.steps
+                else:
+                    self.time_compares[pc] = (self.steps, *compare)
         self.steps += 1
         self.clock += 1
         if is_nap:
@@ -1035,7 +1133,7 @@ class Chip:
                 continue
             kind, addr, val, src, timed = done
             if timed:
-                self.clock_read_at = self.steps
+                self.clock_read_at = self.timed_read_at = self.steps
             if self.recording:
                 self.recorder.bus(bus.spec.name, kind, addr, val, src)
         self.bus_busy = busy
@@ -1047,14 +1145,15 @@ class Chip:
 
     def settle(self, max_steps, until=None):
         """Run until idle; return (steps until the idle cycle began, its pc),
-        the pc being None if max_steps ran out, or the clock reached until,
-        first. With skip_time_waits, a cycle that changes nothing but reads
-        the TSF or a timed device moves the clock to when such a read could
-        differ instead of running again."""
+        the pc being None if max_steps of clock ran out, or the clock reached
+        until, first. A cycle whose decisions on the TSF hold until a known
+        clock (time_bound()) moves the clock there instead of running again.
+        With skip_time_waits, a cycle that changes nothing but reads the TSF
+        or a timed device moves the clock to when such a read could differ."""
         m = self.m
         start, self.changes, seen, epoch = self.steps, [], {}, self.host_epoch
-        while self.running and self.steps - start < max_steps and \
-                (until is None or self.clock < until):
+        limit = self.clock + max_steps if until is None else min(self.clock + max_steps, until)
+        while self.running and self.clock < limit:
             if self.asleep():
                 return self.steps - start, m.pc
             if epoch != self.host_epoch or self.rxe.receiving():
@@ -1063,19 +1162,31 @@ class Chip:
             key = (m.pc, tuple(m.call_stack), m.carry,
                    tuple(sorted(held)) if held else ())
             prev = seen.get(key)
-            if prev is not None and not self.pending and not self.bus_busy and \
-                    (len(self.changes) == prev[1] or
-                     self.state_hash == prev[2] and self.unchanged_since(prev[1])):
-                if self.clock_read_at < prev[0]:
+            steady = prev is not None and not self.pending and not self.bus_busy
+            quiet = steady and (len(self.changes) == prev[1] or
+                                self.state_hash == prev[2] and self.unchanged_since(prev[1]))
+            if quiet and self.clock_read_at < prev[0]:
+                return prev[0] - start, m.pc
+            if steady and self.timed_read_at < prev[0] and \
+                    (quiet or self.untimed_unchanged_since(prev[1])):
+                horizon = self.time_bound(*prev[:2])
+                if horizon is None:
                     return prev[0] - start, m.pc
-                if self.skip_time_waits:
-                    wake = self.next_wake(tsf=self.tsf_read_at >= prev[0])
-                    if until is not None:
-                        wake = min(wake, until)
+                if horizon is not False:
+                    event = self.next_event_clock()
+                    wake = min(horizon, limit, limit if event is None else int(event) + 1)
                     if wake > self.clock:
                         self.clock = wake
                         seen = {}
                         continue
+            if quiet and self.skip_time_waits:
+                wake = self.next_wake(tsf=self.tsf_read_at >= prev[0])
+                if until is not None:
+                    wake = min(wake, until)
+                if wake > self.clock:
+                    self.clock = wake
+                    seen = {}
+                    continue
             seen[key] = (self.steps, len(self.changes), self.state_hash)
             if not self.step():
                 break
@@ -1098,6 +1209,14 @@ class Chip:
         for loc, old in self.changes[i:]:
             first_old.setdefault(loc, old)
         return all(self.m.peek(loc) == old for loc, old in first_old.items())
+
+    def untimed_unchanged_since(self, i):
+        """Changes since i only to values derived from the TSF."""
+        first_old = {}
+        for loc, old in self.changes[i:]:
+            first_old.setdefault(loc, old)
+        return all(loc in self.time_taint or self.m.peek(loc) == old
+                   for loc, old in first_old.items())
 
     def advance(self, us):
         """Let `us` microseconds pass for a host that drives the chip in time:
@@ -1132,7 +1251,7 @@ class Chip:
             if not self.running:
                 self.clock = end
                 break
-            steps, pc = self.settle(max_steps)
+            steps, pc = self.settle(max_steps, until=end)
             if steps:
                 worked.append((self.tsf(), steps, pc))
             if pc is None:
