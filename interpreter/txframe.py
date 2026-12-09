@@ -24,7 +24,11 @@ ID and sequence number, and with --ack the peer answers with a compressed
 Block Ack (--ba-bitmap, default all N). Printed: the TX engine's events, the
 conditions it raised, the TX status words, the SHM counters that moved.
 
-    txframe.py FWDIR UCODE CAPTURE [--index I] [--ack] [--us 2000] [--rev R]
+Without a capture (before corerev 40) the frame is a data frame from the AP
+to its station, 40 bytes of body at 6 Mb/s on FIFO 1 (best effort), with the
+format 598 TX header b43's b43_generate_txhdr() writes for it.
+
+    txframe.py FWDIR UCODE [CAPTURE] [--index I] [--ack] [--us 2000] [--rev R]
                [--ampdu N [--ba-bitmap B]]
 """
 
@@ -61,6 +65,41 @@ def captured(path, corerev):
             cur[2] = d + bytes(cur[2] - len(d))
             cur = None
     return [(r, h, f) for r, h, f in out if isinstance(f, bytes)]
+
+
+# b43's xmit.h: format 598 TX header fields, flags, the PLCP of 6 Mb/s
+TXH_MAC_ACK, TXH_MAC_LONGFRAME, TXH_MAC_STMSDU, TXH_MAC_HWSEQ = 0x01, 0x02, 0x08, 0x10
+TXH_PHY_ENC_OFDM, TXH_PHY_ANT01AUTO = 0x0001, 0x00C0
+TXH_PHY1_BW_20 = 0x0002         # with CRATE_1_2, MODUL_BPSK, MODE_SISO (all 0) at 6 Mb/s
+TXH_EFT_FB_OFDM = 0x01
+OFDM_6MB = 0x0B                 # b43_plcp_get_ratecode_ofdm()
+TXH_598_LEN = 118
+PHYTYPES_PHY_CTL1 = (0x04, 0x05, 0x07)   # N, LP, HT: b43 fills phy_ctl1 for these
+
+
+def plcp_ofdm(octets, ratecode=OFDM_6MB):
+    return struct.pack("<I", ratecode | octets << 5) + b"\0\0"
+
+
+def synthetic(phy_type, length=40, cookie=0x1001):
+    """(FIFO, TX header, frame) of a data frame from the AP (rxframe.ME) to
+    its station (rxframe.PEER) as b43_generate_txhdr() builds it."""
+    frame = struct.pack("<HH", 0x0208, 0) + rxframe.PEER + rxframe.ME + rxframe.ME + \
+        struct.pack("<H", 0) + bytes(length)
+    octets = len(frame) + 4
+    hdr = bytearray(TXH_598_LEN)
+    struct.pack_into("<IH", hdr, 0, TXH_MAC_ACK | TXH_MAC_LONGFRAME | TXH_MAC_STMSDU | TXH_MAC_HWSEQ,
+                     0x0208)
+    struct.pack_into("<H", hdr, 8, TXH_PHY_ENC_OFDM | TXH_PHY_ANT01AUTO)
+    if phy_type in PHYTYPES_PHY_CTL1:
+        struct.pack_into("<HH", hdr, 10, TXH_PHY1_BW_20, TXH_PHY1_BW_20)
+    hdr[18], hdr[20], hdr[21] = OFDM_6MB, TXH_EFT_FB_OFDM, 1
+    hdr[38:44] = rxframe.PEER
+    hdr[54:60] = plcp_ofdm(octets)
+    struct.pack_into("<H", hdr, 60, 44)         # dur_fb: SIFS and an ACK at 6 Mb/s
+    struct.pack_into("<H", hdr, 76, cookie)
+    hdr[112:118] = plcp_ofdm(octets)
+    return 1, bytes(hdr), frame
 
 
 def ack_frame(ra):
@@ -102,7 +141,7 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("fwdir")
     ap.add_argument("ucode")
-    ap.add_argument("capture")
+    ap.add_argument("capture", nargs="?")
     ap.add_argument("--index", type=int, default=0)
     ap.add_argument("--ack", action="store_true")
     ap.add_argument("--us", type=int, default=2000)
@@ -116,7 +155,12 @@ def main():
 
     chip, corerev = rxframe.setup(args.fwdir, args.ucode)
     rev = args.rev if args.rev is not None else corerev
-    frames = captured(args.capture, rev)
+    if args.capture is None:
+        if corerev >= 40:
+            raise SystemExit("a corerev 40+ frame needs a capture (b43_txhdr_ac)")
+        frames = [synthetic(chip.phy.read(0) >> 8 & 0xF)]
+    else:
+        frames = captured(args.capture, rev)
     if not frames:
         raise SystemExit(f"no corerev {rev} TX header in {args.capture}")
     ring, hdr, frame = frames[args.index]
