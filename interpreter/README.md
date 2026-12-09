@@ -293,7 +293,8 @@ PHY register 0 reads as the trace's MMIO PHY_VER, or as `--phy-ver`.
 
 Condition register 4 follows SPR_BRC bit by bit, as OpenFWWF documents it.
 `--tx-engine IFS,START,DONE` adds the TX engine model described below, with
-its delays in PSM instructions.
+its delays in PSM instructions (START and DONE after the frame's air time
+where the PLCP gives it).
 
 On corerev 40 and 42, the TX engine model starts a frame when the ucode writes
 SPR 0x320 (SPR_TX_Serial_Control) with bit 15 set: 0x8001 when it sends a
@@ -395,9 +396,15 @@ ucode moves its bytes with SPR_TXE0_SELECT and reports its TX status in
 SPR_TX_STATUS0..3. `txframe.py` replays a TX header and frame b43-next
 queued, taken from a capture, with b43-next's host side (rxframe.setup()),
 and prints what the ucode sent and the status it gave; `--ack` answers
-the frame with an ACK:
+the frame with an ACK once it ended on the air. Without a capture (before
+corerev 40) it queues a data frame with the TX header b43 would write:
 
     ./txframe.py fw/b43 ucode30_mimo capture.txt --index 3 --ack
+    ./txframe.py fw/b43 ucode33_lcn40 --ack
+
+A frame handed to the PHY is on the air for the time its PLCP gives, at the
+encoding of SPR_TXE0_PHY_CTL: COND_TX_POWER and COND_TX_DONE come the TX
+engine's delays after its end (txe.py).
 
 `phyctl.py` shows the PHY control words a pre-AC ucode sends a frame with,
 SPR 0x86 and 0x8A from the frame's start to its launch: a data frame queued

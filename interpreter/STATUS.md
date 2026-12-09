@@ -56,9 +56,12 @@ per microsecond, PHY register 0 as the PHY type of the ucode's name
     ucode42             42       arch15 8      5002   0        ac1initvals42     yes   3 of 3
 
     * The main loop of ucode16_lp and ucode24_lcn reads the TSF on every
-      pass, so with the TSF running `lockstep.py --settle` never finds it
-      idle and runs each host operation to its limit; the ucode still answers
-      as the others do.
+      pass: ucode24_lcn to compute a value it does not use, and to compare
+      TSF word 1 with a deadline; the LP ucode compares word 0 with one. A
+      cycle whose decisions on the TSF hold until a known clock (vchip.py's
+      time_bound()) lets the clock jump there, so `lockstep.py --settle`
+      runs such a host operation to its limit in time rather than in
+      instructions; the ucode still answers as the others do.
 
 The same on the D6220 driver:
 
@@ -86,8 +89,8 @@ sets, all equal, three writes more than the capture's at its start:
     ucode33_lcn40       33       6.30   832.127   5333   0        yes   3 of 3   pushed
     ucode33_lcn40       33       7.14   986.137   5321   0        yes   3 of 3   pushed
 
-On the LCN40 the frame starts a word into the copy, as on the HT and AC
-(rxe.py's copy_lead()), and 986.137 waits on the address lookup of SPR
+On the LCN40 the frame starts a word into the copy, as on corerev 26, 29,
+32, 34 and 40+ (core.py's copy_lead()), and 986.137 waits on the address lookup of SPR
 0x01D (core.py's ADDR_LOOKUP). 832.127 replaces the high byte of PHY RX
 status 1 in the RX header with (3 * (PHY 0x66E - PHY 0x66F)) >> 5; 986.137
 copies the status words as the PHY gives them.
@@ -95,6 +98,52 @@ copies the status words as the PHY gives them.
 OpenFWWF: 0 mismatches against `b43-dasm` on 1190 instructions; boots to its
 idle `nap`; `condfuzz.py` finds COND_RX_COMPLETE as the condition that
 reaches `rx_complete`.
+
+
+wl 6.30.223.271 (hybrid-v35_64-nodebug-pcoem, `lib/wlc_hybrid.o_shipped`, md5
+6889dbd24abf8006de5cc6eddd138518, ucode 832.127; also in
+github.com/antoineco/broadcom-wl), b43-fwcutter's output: every ucode with
+code in it decodes as `b43-dasm` does (0 mismatches), boots with each of its
+initvals sets, sends 3 beacons in 3 TBTTs, pushes a data frame for the
+station and acknowledges it, drops one with a bad FCS or for another
+station, pushes a 1000-byte one behind the RX buffer of its generation, and
+sends a queued data frame (`txframe.py` without a capture) and reports its
+TX status once the ACK came:
+
+    corerev  ucode                                      initvals
+    5        ucode5                                     a0g0, a0g1, b0g0
+    11       ucode11                                    n0
+    13..15   ucode13, ucode14, ucode15                  a0g1, b0g0, lp0 (13), lp0
+    16       ucode16_lp, _mimo, _sslpn, _sslpn_nobt     lp0, n0, sslpn0
+    17       ucode17_mimo                               n0
+    19..21   ucode19..21_sslpn, _sslpn_nobt             sslpn2, sslpn1, sslpn3
+    22       ucode22_mimo, ucode22_sslpn                n0, sslpn4
+    24, 25   ucode24/25_lcn, ucode24/25_mimo            lcn0..2, n0
+    26, 29   ucode26_mimo, ucode29_mimo                 ht0
+    27       ucode27_sslpn                              sslpn1
+    30, 32   ucode30_mimo, ucode32_mimo                 n16, n18
+    33       ucode33_lcn40                              lcn400..404
+    34       ucode34_mimo                               n19
+    40..46   ucode40, 41, 42, 43, 46                    ac0, ac2, ac1, ac3, ac6
+
+The A-MPDU of `rxframe.py --ampdu 3` is pushed member by member and answered
+on ucode24_lcn, ucode25_lcn, ucode33_lcn40 and ucode30_mimo. ucode9 and
+ucode35..38 are empty in this driver; ucode4 is of an instruction set
+before arch5, which neither `b43-dasm` nor the interpreter decodes. All of
+`fwmatrix.py` on it runs in about 10 seconds.
+
+What the ucode of these revisions showed:
+
+- The frame starts a word into the RX copy by core revision, not by PHY:
+  each ucode's off1 against its initvals' SPR_RXE_COPY_OFFSET is +1 on 26,
+  29, 32, 33, 34 and 40..46 (ucode32 and ucode34 have an N-PHY), 0 on 24,
+  25, 27, 30 and before. Without it ucode32 and ucode34 counted every frame
+  in rxinvmachdr.
+- ucode25_mimo goes back to crypto RX mode before COND_TX_DONE of its
+  ACK, as ucode24_lcn does: corerev 25 has corerev 24's crypto profile.
+- COND_TX_POWER comes at the frame's end on the air: OpenFWWF reports a
+  frame that wants no ACK as sent there, and it and 832.127's ucode30_mimo
+  and ucode33_lcn40 go back to crypto RX mode there (txe.py).
 
 
 Hardware read from the ucode
