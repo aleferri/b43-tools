@@ -132,6 +132,27 @@ ucode35..38 are empty in this driver; ucode4 is of an instruction set
 before arch5, which neither `b43-dasm` nor the interpreter decodes. All of
 `fwmatrix.py` on it runs in about 10 seconds.
 
+A frame no ACK answers, at 54 Mb/s with a 6 Mb/s fallback (`txframe.py`
+without a capture or `--ack`): every one of these ucode before corerev 40
+sends it 4 times (b43's long retry limit; b43 sets LONGFRAME for its frames),
+the first 2 at 54 Mb/s and the others at the fallback (SHM 0x46, the long
+fallback limit 2), the Retry bit set from the second on, the same sequence
+number, then reports frame_count 4, not acked. Between tries it writes a
+backoff to SPR_IFS_BKOFFDELAY, SPR_RNG masked by a contention window that
+doubles from 0x1F to 0x7F.
+
+Every one of them, and the corerev 40+ ones, launches the ACK of a frame for
+the station 4.6 to 6.9 us after its end: before SIFS, which the hardware must
+then hold it to; not modelled, the ACK goes on the air at the launch.
+
+SPRs these ucode read that neither they, the host, the initvals nor a model
+write during boot, beacons, a received and a sent frame: SPR_IFS_if_tx_duration
+(0x14A, added to SHM 0x360/0x370 after a frame, corerev 15+), 0x005 (OpenFWWF's
+SPR_Received_Frame_Count, against SHM 0x37F, 16..34), SPR_TSF_0x40 (0x120,
+5..34), SPR_TSF_0x0e (0x107), SPR_PMQ_control_high (0x1F1), SPR_WEP_0x52 and
+0x5a (0x1E9, 0x1ED), 0x0BC, SPR_IFS_0x32 (0x159, 30 and 40+), SPR_IFS_0x0e
+(0x147, 5..14); on 40+ 0x021, 0x087, 0x244, 0x250..0x252. They read 0.
+
 What the ucode of these revisions showed:
 
 - The frame starts a word into the RX copy by core revision, not by PHY:
