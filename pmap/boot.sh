@@ -11,6 +11,7 @@
 # (with --d11, so that the driver gets its frames out), WAIT is the seconds
 # it waits after the up (default 5), MPC=0 turns wl's minimum power
 # consumption off (its watchdog runs), TIMEOUT the boot's (default 300).
+# BOARDX replaces boardx.py, with its options (noisex.py).
 # PCIE=1 puts the board behind a PCI Express root port of a q35 machine
 # (bcm-board then has its PCI Express capability), for bcma's drivers.
 #
@@ -38,7 +39,7 @@ fi
 mkdir -p "$DIR"
 SOCK=$DIR/s
 rm -f "$SOCK"
-python3 "$HERE/boardx.py" --socket "$SOCK" --trace "$TRACE" --bar-size "$BAR" \
+${BOARDX:-python3 "$HERE/boardx.py"} --socket "$SOCK" --trace "$TRACE" --bar-size "$BAR" \
 	--log "$DIR/access.log" --report "$DIR/report.txt" "$@" \
 	>/dev/null 2>"$DIR/boardx.err" &
 while [ ! -S "$SOCK" ]; do
