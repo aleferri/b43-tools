@@ -28,7 +28,8 @@ the others (STATUS.md).
   macctl_conds  conditions that follow MACCONTROL bits
 
 A revision without a ucode of its own gets the profile of its generation,
-marked as assumed.
+marked as assumed. read_from also lists the revisions whose ucode, from wl
+6.30.223.271 (STATUS.md), boots, beacons and receives on the profile.
 """
 
 from dataclasses import dataclass, replace
@@ -174,7 +175,7 @@ class Core:
     buses: tuple            # IndirectBus, the PHY's named "phy"
     handshakes: tuple
     tx_go: SprTrigger
-    read_from: tuple        # corerevs whose ucode this profile was read from
+    read_from: tuple        # corerevs whose ucode this profile was read from, or runs on it
     crypto: Crypto
     host_regs: tuple = ()
     four_wire: FourWire = None
@@ -224,7 +225,9 @@ CRYPT_GO = SprSelfClear(spr=0x1E0, bits=0x8000)
 # second segment, 0x0108 (ucode42 0x0E8A..0x0EAD). The RX modes are those
 # txe.py's underflows were measured with. ucode24_lcn launches its frames
 # with WEP_CTL 0x8300 (0x033D) and keeps bit 9 to COND_TX_DONE, frames the
-# BCM4313 sends: no RX mode there.
+# BCM4313 sends: no RX mode there. ucode25_mimo (832.127) writes RX mode
+# (0x0700, 0x04EC) between COND_TX_POWER and COND_TX_DONE of its ACK: none
+# on corerev 25 either.
 CRYPTO = Crypto(key=KeyPort(ctl=0x1E3, data=0x1E2), rx_mode=(0x0200, 0x0200))
 CRYPTO24 = replace(CRYPTO, rx_mode=None)
 CRYPTO40 = Crypto(key=KeyPort(ctl=0x1E4, data=0x1E5), rx_mode=(0x01F0, 0x0150))
@@ -263,8 +266,8 @@ XMTFIFOCMD_RESET = HostTaken(spr=0x0A0, bits=0x8000)
 CORE24 = Core(corerev=24, isa=psm15, buses=(PHY_D11, RADIO),
                handshakes=(RXE_SUSPEND, CORECTL, CRYPT_GO, ADDR_CMD, ADDR_LOOKUP,
                            BP_READ),
-               tx_go=TX_TEMPLATE, read_from=(24, 26, 29, 30, 33), crypto=CRYPTO,
-               host_regs=(XMTFIFOCMD_RESET,))
+               tx_go=TX_TEMPLATE, read_from=(24, 25, 26, 27, 29, 30, 32, 33, 34),
+               crypto=CRYPTO, host_regs=(XMTFIFOCMD_RESET,))
 
 # The received frame starts a word into the RX copy: each ucode's off1 at its
 # main loop against the initvals' SPR_RXE_COPY_OFFSET, 832.127: +1 on 26, 29,
@@ -276,15 +279,16 @@ def copy_lead(corerev):
 _PROFILES = (
     ((5, 14), Core(corerev=5, isa=psm5, buses=(PHY_D11,),
                    handshakes=(RXE_SUSPEND, CRYPT_GO, ADDR_CMD), tx_go=TX_TEMPLATE,
-                   read_from=(5, 11), crypto=CRYPTO, tram_unit=1)),
+                   read_from=(5, 11, 13, 14), crypto=CRYPTO, tram_unit=1)),
     ((15, 23), Core(corerev=22, isa=psm15, buses=(PHY_D11,),
                     handshakes=(RXE_SUSPEND, CORECTL, CRYPT_GO, ADDR_CMD), tx_go=TX_TEMPLATE,
-                    read_from=(16, 22), crypto=CRYPTO, four_wire=FOUR_WIRE)),
-    ((24, 24), replace(CORE24, crypto=CRYPTO24)),
-    ((25, 39), CORE24),
+                    read_from=(15, 16, 17, 19, 20, 21, 22), crypto=CRYPTO,
+                    four_wire=FOUR_WIRE)),
+    ((24, 25), replace(CORE24, crypto=CRYPTO24)),
+    ((26, 39), CORE24),
     ((40, None), Core(corerev=42, isa=psm15, buses=(PHY_GO, RADIO, TEMPLATE40),
                       handshakes=(CORECTL, ADDR_CMD), tx_go=TX_SERIAL,
-                      read_from=(40, 42, 49), crypto=CRYPTO40,
+                      read_from=(40, 41, 42, 43, 46, 49), crypto=CRYPTO40,
                       host_regs=(XMTFIFOCMD_BUSY, AGGFIFODATA0_GO))),
 )
 
