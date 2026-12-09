@@ -59,17 +59,19 @@ Measured black-box on the RT-AC56U (corerev 30 and 42), for every core:
                  ucode42 0x0471, 0x0604); here a frame underflows when RX mode
                  is there while the frame's data streams, from the end of
                  its preamble to its end on the air, for a frame of a FIFO;
-                 where the air time is not known (corerev 40+), when RX
-                 mode is written between COND_TX_POWER and COND_TX_DONE or
-                 still there when COND_TX_DONE comes due. OpenFWWF and
-                 832.127's ucode30_mimo and ucode33_lcn40 go back to RX
-                 mode on COND_TX_POWER (0x8700; 0x0700 at 0x05A5), which
+                 where the air time is not known (corerev 40+), from its
+                 start on the air to COND_TX_POWER. OpenFWWF and 832.127's
+                 ucode30_mimo, ucode33_lcn40 and ucode43 go back to RX mode
+                 on COND_TX_POWER (0x8700; 0x0700 at 0x05A5; 0x0AE), which
                  comes at the frame's end. Not on corerev 24 (core.py's
                  CRYPTO24), nor for a frame from template RAM, which does
                  not come through the DMA, a hypothesis.
 
-TX timing: COND_TX_POWER comes the TX engine's start delay after the
-frame's end on the air, COND_TX_DONE its done delay after it (vchip's tx);
+TX timing: a frame launched before SIFS has passed since the end of a
+received frame goes on the air then (hold()): every ucode launches its ACK
+4.6 to 6.9 us after the frame's end, 832.127, so the hardware must hold it.
+COND_TX_POWER comes the TX engine's start delay after the frame's end on
+the air, COND_TX_DONE its done delay after it (vchip's tx);
 the air time is the PLCP's, with the encoding of SPR_TXE0_PHY_CTL
 (air_us()), or 0 where they do not give it. OpenFWWF reports a frame that
 wants no ACK as sent on COND_TX_POWER and samples the noise after the
@@ -118,7 +120,7 @@ SPR_WEP_CTL = 0x1E0
 PHY_TXERR = 0x007               # AC-PHY: the latched TX errors, write 1 to clear
 TXERR_UNDERFLOW, TXERR_OTHER = 0x2000, 0x0020
 COND_TX_POWER, COND_TX_DONE, COND_TX_UNDERFLOW, COND_TX_PHYERR = 0x21, 0x22, 0x2B, 0x2D
-WATCHED = (SPR_TXE0_FIFO_CMD, SPR_TXE0_SELECT, SPR_TX_STATUS0, SPR_WEP_CTL, *TPL_DATA)
+WATCHED = (SPR_TXE0_FIFO_CMD, SPR_TXE0_SELECT, SPR_TX_STATUS0, *TPL_DATA)
 TXH_MAC_ACK = 0x01              # b43_txhdr mac_ctl: an immediate ACK wanted (pre-40)
 SPR_TXE0_PHY_CTL = 0x086        # the PHY control word the frame goes out with (phyctl.py)
 PHY_CTL_ENC, PHY_CTL_SHORTPRMBL = 0x0003, 0x0010    # b43's B43_TXH_PHY_ENC, _SHORTPRMBL
@@ -176,11 +178,7 @@ class TxEngine:
         self.writes = []            # (spr, value) of the ucode, to serve
         self.ack_due = None         # clock by which the sent frame's ACK must start
         self.ack_rx = 0             # RX engine log entries before that send
-        self.flight = False         # COND_TX_POWER raised, COND_TX_DONE not yet, for a FIFO's
-                                    # frame of unknown air time
-        self.from_fifo = False      # the frame launched last came from a FIFO
         self.streaming = None       # (from, to) clock a FIFO's frame streams its data
-        self.timed = False          # the air time of the frame launched last is known
         self.missed = False         # the frame launched last had no response in time
 
     # ---- the host side ----
@@ -240,21 +238,31 @@ class TxEngine:
             if len(chunk) >= 6 and c.mhz else None
         return (0, 0) if us is None else (int(us[0] * c.mhz), int(us[1] * c.mhz))
 
+    def hold(self):
+        """PSM instructions a frame launched now waits to go on the air: until
+        SIFS after the end of the frame received last."""
+        c = self.chip
+        if c.rxe.ended is None or not c.mhz:
+            return 0
+        return max(0, c.rxe.ended + c.sifs_us() * c.mhz - c.clock)
+
     def done_steps(self, chunk=b""):
         """PSM instructions from a frame's launch to its COND_TX_DONE."""
         c = self.chip
-        return (c.tx[2] if c.tx else 0) + self.air(chunk)[1]
+        return (c.tx[2] if c.tx else 0) + self.hold() + self.air(chunk)[1]
 
     def launch(self, chunk, from_fifo):
         """The TX engine conditions of a frame handed to the PHY now."""
         c = self.chip
         pre, whole = self.air(chunk)
-        self.from_fifo, self.timed, self.missed = from_fifo, bool(whole), False
-        self.streaming = (c.clock + pre, c.clock + whole) if from_fifo and whole else None
+        hold = self.hold()
+        _ifs, start, done = c.tx or (0, 0, 0)
+        end = whole or start
+        self.missed = False
+        self.streaming = (c.clock + hold + pre, c.clock + hold + end) if from_fifo and end else None
         if c.tx:
-            _ifs, start, done = c.tx
-            c.pending.append((c.steps + whole + start, COND_TX_POWER))
-            c.pending.append((c.steps + whole + done, COND_TX_DONE))
+            c.pending.append((c.steps + hold + whole + start, COND_TX_POWER))
+            c.pending.append((c.steps + hold + whole + done, COND_TX_DONE))
 
     def ack_wait(self, done=None):
         """A frame that wants an ACK went out: the response timeout from its
@@ -277,15 +285,9 @@ class TxEngine:
         """A TX engine condition comes due; False if a TX error takes its
         place."""
         if sel == COND_TX_POWER:
-            self.flight = self.from_fifo and not self.timed
             latched = (self.chip.phy.latch(PHY_TXERR) or 0) & (TXERR_UNDERFLOW | TXERR_OTHER)
             if latched:
                 self.fault(latched)
-        elif sel == COND_TX_DONE:
-            flight, self.flight = self.flight, False
-            if flight and self.crypto_rx(self.chip.m.spr.get(SPR_WEP_CTL, 0)):
-                self.fault(TXERR_UNDERFLOW)
-                return False
         return True
 
     def crypto_rx(self, wep_ctl):
@@ -297,7 +299,7 @@ class TxEngine:
         response awaited."""
         c = self.chip
         c.pending = [p for p in c.pending if p[1] not in (COND_TX_POWER, COND_TX_DONE)]
-        self.flight, self.ack_due, c.launched, self.streaming = False, None, False, None
+        self.ack_due, c.launched, self.streaming = None, False, None
         c.phy.latch(PHY_TXERR, err)
         if err & TXERR_UNDERFLOW:
             c.events.add(COND_TX_UNDERFLOW)
@@ -307,11 +309,7 @@ class TxEngine:
     # ---- the ucode side ----
     def service_all(self):
         while self.writes:
-            n, value = self.writes.pop(0)
-            if n != SPR_WEP_CTL:
-                self.service(n, value)
-            elif self.flight and self.crypto_rx(value):
-                self.fault(TXERR_UNDERFLOW)
+            self.service(*self.writes.pop(0))
 
     def service(self, n, value):
         """A ucode write of a watched SPR."""
@@ -361,13 +359,15 @@ class TxEngine:
         return bytes(out)
 
     def on_air(self, fifo, chunk):
-        """chunk handed to the PHY now: into sent once its data streams."""
+        """chunk handed to the PHY now: into sent, with the clock it goes on
+        the air, once its data streams."""
         c = self.chip
         pre = self.air(self.modified(chunk))[0]
+        start = c.clock + self.hold()
         if pre:
-            self.streams.append((c.clock + pre, c.clock, fifo, chunk))
+            self.streams.append((start + pre, start, fifo, chunk))
         else:
-            self.sent.append((c.clock, fifo, self.modified(chunk), c.m.spr.get(SPR_TXE0_WM0, 0)))
+            self.sent.append((start, fifo, self.modified(chunk), c.m.spr.get(SPR_TXE0_WM0, 0)))
 
     def template_chunk(self):
         """TX_COUNT bytes of template RAM from the template TX pointer."""
@@ -463,7 +463,7 @@ COND_TX_NOW = 0x20
 TXE40_AUX_MODE, TXE40_AUX_BLOCK = 0x00E0, 0x00C0  # 0x0060 from the initvals sends
 TXE40_CTL_QUEUED = 0x0C01      # TXE0_CTL bits of a queued frame's contention (0x4C1D)
 WATCHED40 = (SPR_TXE0_CTL, SPR_TXE40_FIFO, SPR_TXE40_CMD, SPR_TXSTAT40_CMD, SPR_TXSTAT40_DATA, SPR_TXE40_SEND,
-             SPR_TXE40_LENCALC, SPR_WEP_CTL)
+             SPR_TXE40_LENCALC)
 
 
 class TxEngine40(TxEngine):

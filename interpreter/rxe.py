@@ -389,6 +389,7 @@ class RxEngine:
         self.fifo = []              # Pushed
         self.dropped = []           # RxFrame
         self.log = []               # (clock, event)
+        self.ended = None           # clock the last frame ended on the air
         self.rx_buffer = None       # bytes a frame not streaming is cut at; None: no limit
         self.framelen_short = FRAMELEN_SHORT.get(chip.hw.corerev, 0)    # bytes FRAMELEN never counts
         self.phy143_chip = False    # corerev 40+: PHY 0x143 as the BCM4352 reads at the PLCP; False: sub-bands only
@@ -623,6 +624,7 @@ class RxEngine:
             if f.behind or f.member or f.eof is not None:
                 spr[SPR_RXE_NEXT] = (len(f.behind[0]) & 0x0FFF) if f.behind else NEXT_NONE
             self.log.append((c.clock, "complete"))
+            self.ended = c.clock
             if self.push_due:
                 hdr, pad = self.push_due
                 if hdr is None:

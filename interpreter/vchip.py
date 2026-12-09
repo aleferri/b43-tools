@@ -120,7 +120,9 @@ SPR_IFS_SLOT, SPR_IFS_BKOFFDELAY = 0x142, 0x145
 SPR_RNG = 0x12D                 # b43's B43_MMIO_RNG, OpenFWWF's SPR_TSF_Random
 RNG_SEED, RNG_TAPS = 0xACE1, 0xB400
 IFS_SLOT_BASE = 510             # b43_set_slot_time(): SPR_IFS_SLOT = 510 + the slot time in us
-SIFS_US = 10                    # 2.4 GHz
+SIFS_US, SIFS_5G_US = 10, 16
+SHM_CHAN_5GHZ = 0x0100          # b43's B43_SHM_SH_CHAN_5GHZ
+CHANSPEC_BAND, CHANSPEC_BAND_5G = 0xC000, 0xC000   # corerev 40+: the chanspec's band
 SPR_PSM_COND = 0x06C            # spr.inc: "PSM external condition bits"
 SPR_TSF_WORD0 = 0x119           # SPR_TSF_WORD0..3, MMIO 0x632..0x638
 TSF_SPRS = range(SPR_TSF_WORD0, SPR_TSF_WORD0 + 4)
@@ -787,6 +789,14 @@ class Chip:
     def eoi(self, sel):
         self.events.discard(sel)
 
+    def sifs_us(self):
+        """SIFS on the channel the host set: B43_SHM_SH_CHAN, the chanspec
+        from corerev 40."""
+        chan = self.m.shm[SHM_CHANSPEC]
+        five = chan & CHANSPEC_BAND == CHANSPEC_BAND_5G if self.hw.corerev >= 40 \
+            else chan & SHM_CHAN_5GHZ
+        return SIFS_5G_US if five else SIFS_US
+
     def tx_schedule(self, loc, old, new):
         """COND_TX_NOW the model's IFS delay after TXE0_CTL bit 0 is set;
         after a frame had no response, with bit 0 still set, DIFS and the
@@ -800,7 +810,8 @@ class Chip:
             self.txe.missed = False
             slot = self.m.spr.get(SPR_IFS_SLOT, 0) - IFS_SLOT_BASE
             slot = slot if 0 < slot < 64 else 9
-            self.pending.append((self.steps + (SIFS_US + (2 + new) * slot) * self.mhz, COND_TX_NOW))
+            self.pending.append((self.steps + (self.sifs_us() + (2 + new) * slot) * self.mhz,
+                                 COND_TX_NOW))
         elif loc == ("spr", SPR_TXE0_CTL):
             if not new & 1:
                 self.launched = False
