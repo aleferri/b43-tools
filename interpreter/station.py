@@ -27,7 +27,7 @@ N) and then follows what the chip hands to the PHY from its FIFOs (txe.py's
                             `bw40`, short GI when `sgi`), `gap_us` apart
 
 Every unicast frame of the AP to it gets an ACK `SIFS_US` after the TX
-engine's end of it. What it does goes to `log(text)` as "STA ..." lines,
+engine's end of it, an RTS a CTS. What it does goes to `log(text)` as "STA ..." lines,
 with the receive engine's events (rxe.py's log) and each push's RX header.
 The air times are the frames' at their rates; the chip's TX engine ends a
 frame after its own delays (vchip's `tx`), not after its air time.
@@ -46,6 +46,7 @@ PLCP_LEN = 6
 HT_PREAMBLE_US = {1: 32, 2: 36, 3: 40, 4: 44}     # L-STF/LTF/SIG, HT-SIG, HT-STF, the HT-LTFs
 FC_AUTH, FC_ASSOC_REQ, FC_ASSOC_RESP, FC_ACTION = 0x00B0, 0x0000, 0x0010, 0x00D0
 FC_QOS_DATA_TODS = 0x0188
+FC_RTS, FC_CTS, FC_ACK = 0x00B4, 0x00C4, 0x00D4
 CAT_BA, ADDBA_REQ, ADDBA_RESP = 3, 0, 1
 # HT capabilities info: LDPC, 40 MHz, SM power save disabled, short GI 20 and
 # 40, TX STBC, RX STBC 1
@@ -141,10 +142,12 @@ class Station:
         fc = mpdu[0] | mpdu[1] << 8
         self.log(f"STA rx fc {fc:#06x} fifo {fifo} {len(mpdu)} bytes, state {self.state}")
         done = self.chip.tx[2] if self.chip.tx else 0
-        ack = fcs(struct.pack("<HH", 0x00D4, 0) + mpdu[10:16])
-        self.chip.rxe.rx_frame(rxe.RxFrame(ofdm_plcp(ack) + ack, ra_match=True, bss_match=True,
+        rsp = fcs(struct.pack("<HH", FC_CTS if fc == FC_RTS else FC_ACK, 0) + mpdu[10:16])
+        self.chip.rxe.rx_frame(rxe.RxFrame(ofdm_plcp(rsp) + rsp, ra_match=True, bss_match=True,
                                            plcp_us=10, air_us=34),
                                at=clock + done + self.us(SIFS_US))
+        if fc == FC_RTS:
+            return
         body = mpdu[24:]
         if fc == FC_AUTH and self.state == "auth":
             self.state = "assoc"
