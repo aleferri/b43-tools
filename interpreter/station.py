@@ -145,7 +145,7 @@ class Station:
             return
         fc = mpdu[0] | mpdu[1] << 8
         self.log(f"STA rx fc {fc:#06x} fifo {fifo} {len(mpdu)} bytes, state {self.state}")
-        done = self.chip.tx[2] if self.chip.tx else 0
+        done = self.chip.txe.done_steps(data)
         if fc >> 2 & 3 == 1 and fc != FC_RTS:
             if self.awaiting and fc in (FC_BA, FC_ACK):
                 self.awaiting = False

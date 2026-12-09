@@ -791,8 +791,13 @@ class Chip:
                 self.pending.append((self.steps + ifs, COND_TX_NOW))
         elif self.hw.tx_go and loc == ("spr", self.hw.tx_go.spr) and \
                 new & self.hw.tx_go.bits == self.hw.tx_go.bits:
-            self.pending.append((self.steps + start, COND_TX_POWER))
-            self.pending.append((self.steps + done, COND_TX_DONE))
+            if self.txe is None:
+                self.pending.append((self.steps + start, COND_TX_POWER))
+                self.pending.append((self.steps + done, COND_TX_DONE))
+            elif self.hw.tx_go is core.TX_TEMPLATE:
+                self.txe.launch(self.txe.modified(self.txe.template_chunk()), from_fifo=False)
+            else:
+                self.txe.launch(b"", from_fifo=new == txe.TXE40_SEND_FRAME)
             if new == TX_BEACON40 and loc == ("spr", SPR_TX_SEND40):
                 # (clock, the 20 MHz sub-band it goes out on, the primary's)
                 self.beacons.append((self.clock, self.m.spr.get(SPR_TX_PHYCTL1, 0) & 7,

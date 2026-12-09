@@ -148,11 +148,10 @@ def main():
         reply = ack_frame(frame[10:16])
     if args.ack:
         def acked():
-            # the frame went out: the FIFO engine handed it to the PHY, or
-            # (corerev 40+) the chip's TX engine finished it; an A-MPDU once
-            # no MPDU has finished for 5 us
+            # the frame went out: the chip's TX engine finished it, an
+            # A-MPDU once no MPDU has finished for 5 us
             done = [c for c, sel in tx if sel == 0x22]
-            gone = chip.txe.sent or (done and (not args.ampdu or chip.clock - done[-1] > 5 * chip.mhz))
+            gone = done and (not args.ampdu or chip.clock - done[-1] > 5 * chip.mhz)
             if gone and not chip.rxe.busy():
                 chip.rxe.rx_frame(rxe.RxFrame(reply, ra_match=True, bss_match=True, plcp_us=10,
                                               air_us=44 if args.ampdu else 34),
