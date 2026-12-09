@@ -61,8 +61,12 @@ Conditions: COND_TRUE, the profile's macctl_conds from MACCONTROL (enabled,
 INFRA, AP), condition register
 4 (0x40..0x4F) from SPR_BRC, 5 (0x50..0x5F) from SPR_PSM_COND; with a TX
 engine (IFS, START, DONE in instructions) COND_TX_NOW after bit 0 of
-SPR_TXE0_CTL, COND_TX_POWER and COND_TX_DONE after the profile's tx_go, the TX
-errors of txe.py in place of COND_TX_DONE; with the TSF running
+SPR_TXE0_CTL, once the air is free (no frame on it, no A-MPDU member to
+come), and again on a write of the bit while it is set once the frame of
+the last one is done: ucode24_lcn arms its response at every A-MPDU member
+(0x09D7) and never clears the bit after it. COND_TX_POWER and COND_TX_DONE
+after the profile's tx_go, the TX errors of txe.py in place of
+COND_TX_DONE; with the TSF running
 COND_TX_TBTTEXPIRE at each TBTT; the receive conditions of the frames given
 to rx_frame() (rxe.py). Each is held until the ucode's EOI,
 but those rxe.py holds for as long as their cause lasts; every other
@@ -291,6 +295,7 @@ class Chip:
         self.events = set()             # raised conditions held until EOI
         self.beacons = []               # corerev 40+: (clock, sub-band, the primary's)
         self.pending = []               # (step, condition) still to raise
+        self.launched = False           # COND_TX_NOW raised, its frame not done
         self.mhz = mhz                  # instructions per TSF microsecond
         self.clock = 0                  # time, in PSM instructions
         self.tsf_base, self.tsf_clock = 0, 0
@@ -761,8 +766,12 @@ class Chip:
 
     def tx_schedule(self, loc, old, new):
         ifs, start, done = self.tx
-        if loc == ("spr", SPR_TXE0_CTL) and new & 1 and not old & 1:
-            self.pending.append((self.steps + ifs, COND_TX_NOW))
+        if loc == ("spr", SPR_TXE0_CTL):
+            if not new & 1:
+                self.launched = False
+            elif not old & 1 or not (self.launched or
+                                     any(p[1] == COND_TX_NOW for p in self.pending)):
+                self.pending.append((self.steps + ifs, COND_TX_NOW))
         elif self.hw.tx_go and loc == ("spr", self.hw.tx_go.spr) and \
                 new & self.hw.tx_go.bits == self.hw.tx_go.bits:
             self.pending.append((self.steps + start, COND_TX_POWER))
@@ -819,11 +828,22 @@ class Chip:
             for p in due:
                 if p not in self.pending:
                     continue        # dropped by a TX error
+                if p[1] == COND_TX_NOW and self.medium_busy():
+                    continue
                 self.pending.remove(p)
+                if p[1] == COND_TX_NOW:
+                    self.launched = True
+                elif p[1] == COND_TX_DONE:
+                    self.launched = False
                 if self.txe is not None and not self.txe.due(p[1]):
                     continue
                 self.events.add(p[1])
                 self.recorder.tx_condition(p[1])
+
+    def medium_busy(self):
+        """A frame on the air, or an A-MPDU with members still to come."""
+        f = self.rxe.frame
+        return self.rxe.on_air() or (f is not None and bool(f.behind))
 
     def observe(self, loc, old, new):
         kind, n = loc

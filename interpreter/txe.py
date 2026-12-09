@@ -213,7 +213,7 @@ class TxEngine:
         response awaited."""
         c = self.chip
         c.pending = [p for p in c.pending if p[1] != COND_TX_DONE]
-        self.flight, self.ack_due = False, None
+        self.flight, self.ack_due, c.launched = False, None, False
         c.phy.latch(PHY_TXERR, err)
         if err & TXERR_UNDERFLOW:
             c.events.add(COND_TX_UNDERFLOW)
