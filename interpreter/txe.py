@@ -71,8 +71,7 @@ Measured black-box on the RT-AC56U (corerev 30 and 42), for every core:
                  EOI) is held while bit 5 is latched.
   TXE0_WM0       the template modifications it enables apply to the frame
                  handed to the PHY, a queued one too when the ucode leaves it
-                 set after a response; `sent` records it, their effect on the
-                 bytes is not known.
+                 set after a response; `sent` records it.
 
 With b43-next's host side (txframe.py: DFQ_VALID in MACCMD, EDCF and its
 queue parameters) every 784.2 ucode before corerev 40 sends the frames
@@ -99,7 +98,8 @@ TPL_DATA = (0x0B0, 0x0B1)       # the cell at SPR_TXE0_TPL_PTR, low half first
 COND_TX_BUSY = 0x2F             # OpenFWWF's COND_TX_BUSY
 COPY_BYTES_PER_US = 400         # FIFO to shared memory, a model
 FIFOS = 8
-SPR_TXE0_CTL, SPR_TXE0_AUX, SPR_TXE0_WM0 = 0x080, 0x081, 0x084
+SPR_TXE0_CTL, SPR_TXE0_AUX, SPR_TXE0_WM0, SPR_TXE0_WM1 = 0x080, 0x081, 0x084, 0x085
+SPR_TME_MASK0, SPR_TME_VAL0 = 0x0C0, 0x0E0
 SPR_WEP_CTL = 0x1E0
 PHY_TXERR = 0x007               # AC-PHY: the latched TX errors, write 1 to clear
 TXERR_UNDERFLOW, TXERR_OTHER = 0x2000, 0x0020
@@ -254,6 +254,24 @@ class TxEngine:
             addr, half = c.m.spr.get(SPR_TXE0_TPL_PTR, 0) & ~3, 16 * TPL_DATA.index(n)
             c.template.write(addr, c.template.read(addr) & ~(0xFFFF << half) | value << half)
 
+    def modified(self, chunk):
+        """The bytes the PHY gets: word n of the frame, from its PLCP, is
+        replaced under TME_MASKn (SPR 0x0C0 + n) by TME_VALn (0x0E0 + n)
+        where bit n of WM1:WM0 is set. ucode24_lcn fills its ACK, CTS and
+        Block Ack so (784.2 0x0375, 610.812 0x0710..0x073F); their initvals
+        give the masks 0xFFFF, word 14's 0xFFF0 (the sequence number).
+        Words past 16 are not seen used."""
+        spr = self.chip.m.spr
+        wm = spr.get(SPR_TXE0_WM1, 0) << 16 | spr.get(SPR_TXE0_WM0, 0)
+        out = bytearray(chunk)
+        for n in range(min(32, len(out) // 2)):
+            if wm >> n & 1:
+                mask = spr.get(SPR_TME_MASK0 + n, 0)
+                word = out[2 * n] | out[2 * n + 1] << 8
+                word = word & ~mask | spr.get(SPR_TME_VAL0 + n, 0) & mask
+                out[2 * n:2 * n + 2] = word.to_bytes(2, "little")
+        return bytes(out)
+
     def template_chunk(self):
         """TX_COUNT bytes of template RAM from the template TX pointer."""
         c = self.chip
@@ -279,7 +297,7 @@ class TxEngine:
             if dst == SELECT_DST_SHM and value & SELECT_USE_TXCNT:
                 self.to_shm(self.template_chunk(), "template RAM")
             elif dst == SELECT_DST_PHY and value & SELECT_USE_TXCNT:
-                chunk = self.template_chunk()
+                chunk = self.modified(self.template_chunk())
                 self.sent.append((c.clock, "tpl", chunk, c.m.spr.get(SPR_TXE0_WM0, 0)))
                 self.log.append((c.clock, f"template RAM -> PHY, {len(chunk)} bytes"))
             return
@@ -304,7 +322,7 @@ class TxEngine:
         if dst == SELECT_DST_SHM:
             self.to_shm(chunk, f"FIFO {fifo}")
         elif dst == SELECT_DST_PHY:
-            self.sent.append((c.clock, fifo, bytes(chunk), spr.get(SPR_TXE0_WM0, 0)))
+            self.sent.append((c.clock, fifo, self.modified(chunk), spr.get(SPR_TXE0_WM0, 0)))
             if frame[0] & TXH_MAC_ACK:
                 self.ack_wait()
             if c.tx:
