@@ -96,6 +96,19 @@ class SprSelfClear:
 
 
 @dataclass(frozen=True)
+class BackplaneRead:
+    """Setting `go` reads the backplane address in the `addr` SPRs, low half
+    first, into the `data` SPRs; the bit clears when done."""
+    spr: int
+    go: int
+    addr: tuple
+    data: tuple
+
+    def respond(self, value):
+        return value & ~self.go
+
+
+@dataclass(frozen=True)
 class HostTaken:
     """Bits of a host write the hardware takes at once: never read back."""
     spr: int
@@ -226,6 +239,13 @@ ADDR_CMD = SprSelfClear(spr=0x1F0, bits=0x0004)
 # match: a model.
 ADDR_LOOKUP = SprSelfClear(spr=0x01D, bits=0x0001)
 
+# brcmsmac's 610.812 for corerev 24 (ucode24_lcn of bcm43xx-0.fw) reads
+# 0x18000000, ChipCommon's chip ID, at its start: 0x1800 in SPR 0x07B, 0 in
+# 0x07A, bit 12 of 0x075, then the ID's low half from 0x076, against 0x4313,
+# 0xA8D8 and 0xA8D9, else it stops (0x0CDC..0x0CED). 784.2 never writes them.
+# Answered at once: a model.
+BP_READ = BackplaneRead(spr=0x075, go=0x1000, addr=(0x07A, 0x07B), data=(0x076, 0x077))
+
 # Up to corerev 30: TX_COUNT bytes of template RAM to the serializer.
 TX_TEMPLATE = SprTrigger(spr=0x0B4, bits=0x0826)
 # From corerev 40: 0x8001 for a queued frame, 0x8000 for the beacon.
@@ -239,7 +259,8 @@ AGGFIFODATA0_GO = HostTaken(spr=0x098, bits=0x8000)
 XMTFIFOCMD_RESET = HostTaken(spr=0x0A0, bits=0x8000)
 
 CORE24 = Core(corerev=24, isa=psm15, buses=(PHY_D11, RADIO),
-               handshakes=(RXE_SUSPEND, CORECTL, CRYPT_GO, ADDR_CMD, ADDR_LOOKUP),
+               handshakes=(RXE_SUSPEND, CORECTL, CRYPT_GO, ADDR_CMD, ADDR_LOOKUP,
+                           BP_READ),
                tx_go=TX_TEMPLATE, read_from=(24, 26, 29, 30, 33), crypto=CRYPTO,
                host_regs=(XMTFIFOCMD_RESET,))
 

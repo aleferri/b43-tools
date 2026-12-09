@@ -98,6 +98,7 @@ advance() does not run an idle PSM again until the host writes.
 import struct
 
 import buses
+import core
 import dma
 import psmlib
 import rxe
@@ -296,6 +297,7 @@ class Chip:
         self.beacons = []               # corerev 40+: (clock, sub-band, the primary's)
         self.pending = []               # (step, condition) still to raise
         self.launched = False           # COND_TX_NOW raised, its frame not done
+        self.bp_read = None             # backplane address -> 32-bit value
         self.mhz = mhz                  # instructions per TSF microsecond
         self.clock = 0                  # time, in PSM instructions
         self.tsf_base, self.tsf_clock = 0, 0
@@ -928,6 +930,11 @@ class Chip:
             self.service_buses()
             for hs in self.hw.handshakes:
                 value = m.spr.get(hs.spr, 0)
+                if isinstance(hs, core.BackplaneRead) and value & hs.go:
+                    addr = m.spr.get(hs.addr[0], 0) | m.spr.get(hs.addr[1], 0) << 16
+                    data = self.bp_read(addr) if self.bp_read else 0
+                    for i, spr in enumerate(hs.data):
+                        m.store(("spr", spr), data >> 16 * i & 0xFFFF)
                 answer = hs.respond(value)
                 if answer != value:
                     m.store(("spr", hs.spr), answer)

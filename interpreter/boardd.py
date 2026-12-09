@@ -141,6 +141,11 @@ def make_board(args, fallback):
     if args.framelen_short is not None:
         chip.rxe.framelen_short = args.framelen_short
     b.cores[args.d11] = chip if args.chip is None else backplane.ClockControl(chip)
+    if args.chip is not None:
+        def bp_read(addr):
+            c, rel = b.core(addr)
+            return c.mmio_read(rel, 32) if c is not None and c is not chip else 0
+        chip.bp_read = bp_read
     if args.station is not None:
         station.Station(chip, args.station_ap, args.station_me, args.station_ssid.encode(),
                         args.station, b.event, mcs=args.station_mcs, bw40=args.station_bw == 40,
