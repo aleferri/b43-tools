@@ -143,11 +143,16 @@ doubles from 0x1F to 0x7F.
 
 Every one of them, and the corerev 40+ ones, launches the ACK of a frame for
 the station 4.6 to 6.9 us after its end: before SIFS, which the hardware must
-then hold it to; not modelled, the ACK goes on the air at the launch.
+then hold it to. The model holds a frame launched before SIFS (10 us, 16 us
+on a 5 GHz channel: B43_SHM_SH_CHAN, the chanspec from corerev 40) after the
+end of the frame received last: the ACK goes on the air 10.0 us after it;
+on 40+, where the air time is not known, COND_TX_POWER comes 16 us after
+it.
 
 SPRs these ucode read that neither they, the host, the initvals nor a model
 write during boot, beacons, a received and a sent frame: SPR_IFS_if_tx_duration
-(0x14A, added to SHM 0x360/0x370 after a frame, corerev 15+), 0x005 (OpenFWWF's
+(0x14A, brcmsmac d11.h's iftxdur at 0x694, added to SHM 0x360/0x370 after a
+frame, corerev 15+; its unit is not known), 0x005 (OpenFWWF's
 SPR_Received_Frame_Count, against SHM 0x37F, 16..34), SPR_TSF_0x40 (0x120,
 5..34), SPR_TSF_0x0e (0x107), SPR_PMQ_control_high (0x1F1), SPR_WEP_0x52 and
 0x5a (0x1E9, 0x1ED), 0x0BC, SPR_IFS_0x32 (0x159, 30 and 40+), SPR_IFS_0x0e
@@ -163,8 +168,12 @@ What the ucode of these revisions showed:
 - ucode25_mimo goes back to crypto RX mode before COND_TX_DONE of its
   ACK, as ucode24_lcn does: corerev 25 has corerev 24's crypto profile.
 - COND_TX_POWER comes at the frame's end on the air: OpenFWWF reports a
-  frame that wants no ACK as sent there, and it and 832.127's ucode30_mimo
-  and ucode33_lcn40 go back to crypto RX mode there (txe.py).
+  frame that wants no ACK as sent there, and it and 832.127's ucode30_mimo,
+  ucode33_lcn40 and ucode43 go back to crypto RX mode there (txe.py). With
+  the ACK held to SIFS, ucode43 does so 10 instructions after
+  COND_TX_POWER, before COND_TX_DONE: crypto RX mode underflows a frame of
+  unknown air time from its start on the air to COND_TX_POWER, no longer
+  to COND_TX_DONE.
 
 
 Hardware read from the ucode
