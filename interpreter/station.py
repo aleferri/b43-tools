@@ -24,11 +24,14 @@ N) and then follows what the chip hands to the PHY from its FIFOs (txe.py's
   Association Response      ADDBA Request, TID 0, immediate, 64 MPDUs
   ADDBA Response            `ppdus` A-MPDUs of `members` QoS data MPDUs of
                             `length` bytes each, at MCS `mcs` (HT40 when
-                            `bw40`, short GI when `sgi`), `gap_us` apart
+                            `bw40`, short GI when `sgi`)
+  Block Ack or ACK          the next A-MPDU, a DIFS and `gap_us` after the
+                            response's end; without one the upload stops
 
-Every unicast frame of the AP to it gets an ACK `SIFS_US` after the TX
-engine's end of it, an RTS a CTS. What it does goes to `log(text)` as "STA ..." lines,
-with the receive engine's events (rxe.py's log) and each push's RX header.
+Every unicast management or data frame of the AP to it gets an ACK
+`SIFS_US` after the TX engine's end of it, an RTS a CTS. What it does goes to
+`log(text)` as "STA ..." lines, with the receive engine's events (rxe.py's
+log) and each push's RX header.
 The air times are the frames' at their rates; the chip's TX engine ends a
 frame after its own delays (vchip's `tx`), not after its air time.
 """
@@ -46,7 +49,8 @@ PLCP_LEN = 6
 HT_PREAMBLE_US = {1: 32, 2: 36, 3: 40, 4: 44}     # L-STF/LTF/SIG, HT-SIG, HT-STF, the HT-LTFs
 FC_AUTH, FC_ASSOC_REQ, FC_ASSOC_RESP, FC_ACTION = 0x00B0, 0x0000, 0x0010, 0x00D0
 FC_QOS_DATA_TODS = 0x0188
-FC_RTS, FC_CTS, FC_ACK = 0x00B4, 0x00C4, 0x00D4
+FC_RTS, FC_CTS, FC_ACK, FC_BA = 0x00B4, 0x00C4, 0x00D4, 0x0094
+DIFS_US = 34
 CAT_BA, ADDBA_REQ, ADDBA_RESP = 3, 0, 1
 # HT capabilities info: LDPC, 40 MHz, SM power save disabled, short GI 20 and
 # 40, TX STBC, RX STBC 1
@@ -80,7 +84,7 @@ class Station:
         self.start_mark, self.log = start, log
         self.mcs, self.bw40, self.sgi = mcs, bw40, sgi
         self.ppdus, self.members, self.length, self.gap_us = ppdus, members, length, gap_us
-        self.state, self.seq = "idle", 0
+        self.state, self.seq, self.left, self.awaiting = "idle", 0, 0, False
         sent = chip.txe.sent
         station = self
 
@@ -142,6 +146,17 @@ class Station:
         fc = mpdu[0] | mpdu[1] << 8
         self.log(f"STA rx fc {fc:#06x} fifo {fifo} {len(mpdu)} bytes, state {self.state}")
         done = self.chip.tx[2] if self.chip.tx else 0
+        if fc >> 2 & 3 == 1 and fc != FC_RTS:
+            if self.awaiting and fc in (FC_BA, FC_ACK):
+                self.awaiting = False
+                if fc == FC_BA and len(mpdu) >= 28:
+                    ssn, bitmap = struct.unpack_from("<HQ", mpdu, 18)
+                    self.log(f"STA Block Ack, SSN {ssn >> 4}, bitmap {bitmap:#018x}")
+                else:
+                    self.log("STA ACK to the A-MPDU")
+                if self.left:
+                    self.ppdu(clock + done + self.us(DIFS_US + self.gap_us))
+            return
         rsp = fcs(struct.pack("<HH", FC_CTS if fc == FC_RTS else FC_ACK, 0) + mpdu[10:16])
         self.chip.rxe.rx_frame(rxe.RxFrame(ofdm_plcp(rsp) + rsp, ra_match=True, bss_match=True,
                                            plcp_us=10, air_us=34),
@@ -163,7 +178,8 @@ class Station:
             status, params = struct.unpack_from("<HH", body, 3)
             self.log(f"STA ADDBA response, status {status}, parameters {params:#06x}")
             self.state = "data"
-            self.upload(self.chip.clock + self.us(1000))
+            self.left = self.ppdus
+            self.ppdu(self.chip.clock + self.us(1000))
 
     def assoc_body(self):
         rates = ie(1, bytes([0x82, 0x84, 0x8B, 0x96, 0x0C, 0x12, 0x18, 0x24]))
@@ -179,18 +195,20 @@ class Station:
         return fcs(struct.pack("<HH", FC_QOS_DATA_TODS, 0) + self.ap + self.me +
                    bytes.fromhex("020000000099") + struct.pack("<HH", self.next_seq(), 0) + payload)
 
-    def upload(self, at):
-        """The A-MPDUs, one after the other."""
+    def ppdu(self, at):
+        """The next A-MPDU of the upload."""
         mbps = ht_mbps(self.mcs, self.bw40, self.sgi)
         pre = HT_PREAMBLE_US[(self.mcs >> 3) + 1]
-        for _ in range(self.ppdus):
-            mpdus = [self.qos_data() for _ in range(self.members)]
-            total = sum(4 + len(m) for m in mpdus) + sum(-len(m) % 4 for m in mpdus[:-1])
-            first = rxframe.htsig(self.mcs, total, 0x0E | (0x80 if self.sgi else 0), self.bw40) + mpdus[0]
-            f = rxe.RxFrame(first, ra_match=True, bss_match=True, ofdm=False, ftype=2,
-                            behind=tuple(mpdus[1:]), plcp_us=pre,
-                            air_us=pre + (4 + len(mpdus[0])) * 8 / mbps)
-            self.chip.rxe.rx_frame(f, at=at)
-            at += self.us(pre + total * 8 / mbps + self.gap_us)
-        self.log(f"STA upload: {self.ppdus} A-MPDUs of {self.members} x {self.length} bytes "
-                 f"at MCS {self.mcs}, {'40' if self.bw40 else '20'} MHz, {mbps:.0f} Mb/s")
+        mpdus = [self.qos_data() for _ in range(self.members)]
+        first = rxframe.htsig(self.mcs, sum(4 + len(m) for m in mpdus) +
+                              sum(-len(m) % 4 for m in mpdus[:-1]),
+                              0x0E | (0x80 if self.sgi else 0), self.bw40) + mpdus[0]
+        f = rxe.RxFrame(first, ra_match=True, bss_match=True, ofdm=False, ftype=2,
+                        behind=tuple(mpdus[1:]), plcp_us=pre,
+                        air_us=pre + (4 + len(mpdus[0])) * 8 / mbps)
+        self.chip.rxe.rx_frame(f, at=at)
+        self.left -= 1
+        self.awaiting = True
+        self.log(f"STA A-MPDU {self.ppdus - self.left} of {self.ppdus}: {self.members} x "
+                 f"{self.length} bytes at MCS {self.mcs}, {'40' if self.bw40 else '20'} MHz, "
+                 f"{mbps:.0f} Mb/s")
