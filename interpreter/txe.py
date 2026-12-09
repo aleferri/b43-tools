@@ -170,6 +170,7 @@ class TxEngine:
         self.pos = 0                # read position in its first frame
         self.busy_until = None      # clock at which a copy ends
         self.sent = []              # (clock, fifo, bytes, WM0) handed to the PHY
+        self.streams = []           # (clock its data streams, clock, fifo, bytes) not in sent yet
         self.status = []            # TxStatus
         self.log = []               # (clock, event)
         self.writes = []            # (spr, value) of the ucode, to serve
@@ -206,13 +207,17 @@ class TxEngine:
         return self.busy_until is not None
 
     def next_clock(self):
-        due = [t for t in (self.busy_until, self.ack_due) if t is not None]
+        due = [t for t in (self.busy_until, self.ack_due, *(s[0] for s in self.streams))
+               if t is not None]
         return min(due) if due else None
 
     def tick(self):
         c = self.chip
         if self.busy_until is not None and c.clock >= self.busy_until:
             self.busy_until = None
+        while self.streams and c.clock >= self.streams[0][0]:
+            _at, clock, fifo, chunk = self.streams.pop(0)
+            self.sent.append((clock, fifo, self.modified(chunk), c.m.spr.get(SPR_TXE0_WM0, 0)))
         if self.streaming is not None and c.clock >= self.streaming[0]:
             if c.clock >= self.streaming[1]:
                 self.streaming = None
@@ -337,7 +342,11 @@ class TxEngine:
         where bit n of WM1:WM0 is set. ucode24_lcn fills its ACK, CTS and
         Block Ack so (784.2 0x0375, 610.812 0x0710..0x073F); their initvals
         give the masks 0xFFFF, word 14's 0xFFF0 (the sequence number).
-        Words past 16 are not seen used."""
+        Words past 16 are not seen used. The ucode sets some only after the
+        launch: 832.127's the sequence number of a FIFO's frame and the
+        Retry bit of its retransmissions (word 3, 0x0800), 0.1 to 0.3 us
+        on; what goes to sent is the frame as its data starts to stream,
+        after its preamble (on_air())."""
         spr = self.chip.m.spr
         wm = spr.get(SPR_TXE0_WM1, 0) << 16 | spr.get(SPR_TXE0_WM0, 0)
         out = bytearray(chunk)
@@ -348,6 +357,15 @@ class TxEngine:
                 word = word & ~mask | spr.get(SPR_TME_VAL0 + n, 0) & mask
                 out[2 * n:2 * n + 2] = word.to_bytes(2, "little")
         return bytes(out)
+
+    def on_air(self, fifo, chunk):
+        """chunk handed to the PHY now: into sent once its data streams."""
+        c = self.chip
+        pre = self.air(self.modified(chunk))[0]
+        if pre:
+            self.streams.append((c.clock + pre, c.clock, fifo, chunk))
+        else:
+            self.sent.append((c.clock, fifo, self.modified(chunk), c.m.spr.get(SPR_TXE0_WM0, 0)))
 
     def template_chunk(self):
         """TX_COUNT bytes of template RAM from the template TX pointer."""
@@ -374,8 +392,8 @@ class TxEngine:
             if dst == SELECT_DST_SHM and value & SELECT_USE_TXCNT:
                 self.to_shm(self.template_chunk(), "template RAM")
             elif dst == SELECT_DST_PHY and value & SELECT_USE_TXCNT:
-                chunk = self.modified(self.template_chunk())
-                self.sent.append((c.clock, "tpl", chunk, c.m.spr.get(SPR_TXE0_WM0, 0)))
+                chunk = self.template_chunk()
+                self.on_air("tpl", chunk)
                 self.log.append((c.clock, f"template RAM -> PHY, {len(chunk)} bytes"))
             return
         fifo = value >> 8 & 0x7
@@ -400,7 +418,7 @@ class TxEngine:
             self.to_shm(chunk, f"FIFO {fifo}")
         elif dst == SELECT_DST_PHY:
             sent = self.modified(chunk)
-            self.sent.append((c.clock, fifo, sent, spr.get(SPR_TXE0_WM0, 0)))
+            self.on_air(fifo, chunk)
             if frame[0] & TXH_MAC_ACK:
                 self.ack_wait(self.done_steps(sent))
             self.launch(sent, from_fifo=True)
