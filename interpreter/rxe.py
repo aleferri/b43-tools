@@ -50,6 +50,10 @@ b43_plcp_hdr6), then the MPDU with its FCS. From rx_frame(), in chip time:
               header's mac_time (word 10).
               COND_RX_RAMATCH and COND_RX_BSSMATCH as given, while the frame
               lasts (before corerev 40).
+              SPR 0x148 (IFS_STAT) bit 9 while the frame is on the air:
+              brcmsmac's 610.812 for corerev 24 drops a frame whose first
+              bytes came without it (0x07CD), a hypothesis; 784.2 tests it
+              only to leave its medium busy count alone (0x0F3A).
   then        the bytes arrive at an even rate and reach the RX buffer
               COPY_LAG_US later; SPR_RXE_FRAMELEN counts the ones there (on
               corerev 30 up to 2 short of the frame: the RX header length
@@ -264,6 +268,7 @@ COND_RX_FCS_GOOD, COND_RX_BADPLCP, COND_RX_COMPLETE = 0x03, 0x05, 0x06
 COND_RX_PLCP, COND_RX_FIFOBUSY = 0x0E, 0x0B
 COND_RX_RAMATCH, COND_RX_BSSMATCH = 0x60, 0x66
 
+SPR_IFS_STAT, IFS_STAT_RX = 0x148, 0x0200
 SPR_RXE_COPY_OFFSET, SPR_RXE_COPY_LEN = 0x001, 0x002
 SPR_RXE_FIFOCTL1 = 0x004
 SPR_RXE_RXHDR_OFFSET, SPR_RXE_RXHDR_LEN = 0x007, 0x008
@@ -481,6 +486,10 @@ class RxEngine:
     def tick(self):
         """Bring the engine to the chip's clock."""
         c = self.chip
+        ifs = c.m.spr.get(SPR_IFS_STAT, 0)
+        rx = IFS_STAT_RX if self.on_air() else 0
+        if ifs & IFS_STAT_RX != rx:
+            c.m.spr[SPR_IFS_STAT] = ifs & ~IFS_STAT_RX | rx
         if self.fifo_busy_until is not None and c.clock >= self.fifo_busy_until:
             self.fifo_busy_until = None
             self.levels.discard(COND_RX_FIFOBUSY)
