@@ -116,6 +116,9 @@ COND_TX_NOW, COND_TX_POWER, COND_TX_DONE = 0x20, 0x21, 0x22
 CONDREG_BRC = 0x40              # condition register 4 mirrors SPR_BRC
 CONDREG_PSM = 0x50              # condition register 5 mirrors SPR_PSM_COND
 SPR_BRC, SPR_TXE0_CTL = 0x048, 0x080
+SPR_IFS_SLOT, SPR_IFS_BKOFFDELAY = 0x142, 0x145
+IFS_SLOT_BASE = 510             # b43_set_slot_time(): SPR_IFS_SLOT = 510 + the slot time in us
+SIFS_US = 10                    # 2.4 GHz
 SPR_PSM_COND = 0x06C            # spr.inc: "PSM external condition bits"
 SPR_TSF_WORD0 = 0x119           # SPR_TSF_WORD0..3, MMIO 0x632..0x638
 TSF_SPRS = range(SPR_TSF_WORD0, SPR_TSF_WORD0 + 4)
@@ -782,8 +785,20 @@ class Chip:
         self.events.discard(sel)
 
     def tx_schedule(self, loc, old, new):
+        """COND_TX_NOW the model's IFS delay after TXE0_CTL bit 0 is set;
+        after a frame had no response, with bit 0 still set, DIFS and the
+        backoff slots the ucode writes to SPR_IFS_BKOFFDELAY after it
+        (832.127: 3 there, then the retransmission), the slot time from
+        SPR_IFS_SLOT as b43_set_slot_time() writes it."""
         ifs, start, done = self.tx
-        if loc == ("spr", SPR_TXE0_CTL):
+        if loc == ("spr", SPR_IFS_BKOFFDELAY) and self.txe is not None and self.txe.missed and \
+                self.mhz and self.m.spr.get(SPR_TXE0_CTL, 0) & 1 and not self.launched and \
+                not any(p[1] == COND_TX_NOW for p in self.pending):
+            self.txe.missed = False
+            slot = self.m.spr.get(SPR_IFS_SLOT, 0) - IFS_SLOT_BASE
+            slot = slot if 0 < slot < 64 else 9
+            self.pending.append((self.steps + (SIFS_US + (2 + new) * slot) * self.mhz, COND_TX_NOW))
+        elif loc == ("spr", SPR_TXE0_CTL):
             if not new & 1:
                 self.launched = False
             elif not old & 1 or not (self.launched or

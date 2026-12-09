@@ -181,6 +181,7 @@ class TxEngine:
         self.from_fifo = False      # the frame launched last came from a FIFO
         self.streaming = None       # (from, to) clock a FIFO's frame streams its data
         self.timed = False          # the air time of the frame launched last is known
+        self.missed = False         # the frame launched last had no response in time
 
     # ---- the host side ----
     def tx_frame(self, fifo, data):
@@ -228,6 +229,7 @@ class TxEngine:
             if not any(e == "plcp" for _, e in c.rxe.log[self.ack_rx:]):
                 c.events.add(COND_RX_RSPTMOUT)
                 c.napping = False
+                self.missed = True
                 self.log.append((c.clock, "no ACK: response timeout"))
 
     def air(self, chunk):
@@ -247,7 +249,7 @@ class TxEngine:
         """The TX engine conditions of a frame handed to the PHY now."""
         c = self.chip
         pre, whole = self.air(chunk)
-        self.from_fifo, self.timed = from_fifo, bool(whole)
+        self.from_fifo, self.timed, self.missed = from_fifo, bool(whole), False
         self.streaming = (c.clock + pre, c.clock + whole) if from_fifo and whole else None
         if c.tx:
             _ifs, start, done = c.tx
