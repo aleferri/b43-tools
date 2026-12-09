@@ -285,10 +285,12 @@ class TxEngine:
             return
         fifo = value >> 8 & 0x7
         if not dst:
-            # Source alone: the read position back to the frame's start
-            # (ucode30_mimo writes it before skipping the TX header up to the
-            # PLCP and copying PLCP and MAC header, 0x019E..0x01A5).
-            self.cur, self.pos = fifo, 0
+            # Source alone: the FIFO the next move reads, the read position
+            # kept. ucode24_lcn writes it between a skip and the move that
+            # follows it (0x0442..0x0444: the RTS, 88 bytes into the TX
+            # header); FIFO_CMD's COPY rewinds.
+            if fifo != self.cur:
+                self.cur, self.pos = fifo, 0
             return
         q = self.fifos[fifo]
         if not q:
