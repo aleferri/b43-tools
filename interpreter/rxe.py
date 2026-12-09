@@ -67,8 +67,8 @@ b43_plcp_hdr6), then the MPDU with its FCS. From rx_frame(), in chip time:
               FRAMELEN in the RX header as it is, and wl drops the frame
               2 short), and
               the first SPR_RXE_COPY_LEN of them are in shared memory from
-              word SPR_RXE_COPY_OFFSET, from the next word with the HT and AC
-              PHY (copy_lead()). The lag: the HT ucode clears the first two
+              word SPR_RXE_COPY_OFFSET, from the next word on the core
+              revisions of copy_lead(). The lag: the HT ucode clears the first two
               PLCP words of the copy at COND_RX_PLCP (ucode29_mimo 0x07F1)
               and reads the length from them once six bytes are there;
               ucode11 reads the header once FRAMELEN reaches 0x26 (0x064C).
@@ -313,7 +313,6 @@ STATUS_COPIED, STATUS_PLCP, STATUS_DATA = 0x4000, 0x1000, 0x2000
 ENCODING_OFDM = 0x2000
 ENCODING_AMPDU = 0x0200         # before corerev 40
 PLCP_LEN = 6
-PHYTYPE_HT, PHYTYPE_LCN40, PHYTYPE_AC = 0x7, 0xA, 0xB   # PHY register 0 bits 8..11, b43.h's B43_PHYTYPE_*
 FIFO_BYTES_PER_US = 400       # the push's copy to the FIFO, a model
 COPY_LAG_US = 2                 # bytes reach shared memory this long after the PHY, a model
 
@@ -641,13 +640,12 @@ class RxEngine:
             self.chip.m.spr[n] = v & 0xFFFF
 
     def copy_lead(self):
-        """Whether the frame starts one word into the copy: with the HT, the
-        LCN40 and the AC PHY the ucode reads the PLCP at SPR_RXE_COPY_OFFSET
-        + 1 (its off1: corerev 26 0x5F5, 29 0x5FD, 33 0x5D5, 40/42 0x78D),
-        with the N and the LCN PHY at SPR_RXE_COPY_OFFSET (corerev 16..25,
-        30: 0x70C on corerev 30, 0x7AC on corerev 24)."""
-        return (self.chip.phy.read(0) >> 8) & 0xF in (PHYTYPE_HT, PHYTYPE_LCN40,
-                                                      PHYTYPE_AC)
+        """Whether the frame starts one word into the copy: the ucode reads
+        the PLCP at SPR_RXE_COPY_OFFSET + 1 on some core revisions (its off1:
+        corerev 26 0x5F5, 29 0x5FD, 32 0x5F5, 33 and 34 0x5D5, 40..46 0x7D5),
+        at SPR_RXE_COPY_OFFSET on the others (corerev 30: 0x70C, 24: 0x7AC),
+        whatever the PHY (core.py's copy_lead)."""
+        return self.chip.hw.copy_lead
 
     def arrived(self, clock, f=None):
         """The bytes of the frame (or `f`, the last started) the PHY has

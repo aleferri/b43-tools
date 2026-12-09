@@ -23,6 +23,7 @@ the others (STATUS.md).
   tx_go       the SPR write that launches a prepared frame
   crypto      the crypto engine's key port and its RX mode
   tram_unit   bytes a unit of the template TX pointer (SPR 0x0A6) addresses
+  copy_lead   the received frame starts a word into the RX copy (rxe.py)
   host_regs   IHR registers that answer host accesses on their own
   macctl_conds  conditions that follow MACCONTROL bits
 
@@ -178,6 +179,7 @@ class Core:
     host_regs: tuple = ()
     four_wire: FourWire = None
     tram_unit: int = 4
+    copy_lead: bool = False
     macctl_conds: tuple = MACCTL_CONDS      # (condition, MACCONTROL bits)
     assumed: bool = False
 
@@ -264,6 +266,13 @@ CORE24 = Core(corerev=24, isa=psm15, buses=(PHY_D11, RADIO),
                tx_go=TX_TEMPLATE, read_from=(24, 26, 29, 30, 33), crypto=CRYPTO,
                host_regs=(XMTFIFOCMD_RESET,))
 
+# The received frame starts a word into the RX copy: each ucode's off1 at its
+# main loop against the initvals' SPR_RXE_COPY_OFFSET, 832.127: +1 on 26, 29,
+# 32, 33, 34 and 40..46, 0 on 24, 25, 27, 30 and before, whatever the PHY.
+# 28, 31 and 35..39 are assumed to follow their neighbours.
+def copy_lead(corerev):
+    return corerev in (26, 29) or corerev >= 32
+
 _PROFILES = (
     ((5, 14), Core(corerev=5, isa=psm5, buses=(PHY_D11,),
                    handshakes=(RXE_SUSPEND, CRYPT_GO, ADDR_CMD), tx_go=TX_TEMPLATE,
@@ -283,7 +292,7 @@ _PROFILES = (
 def for_corerev(corerev):
     for (first, last), profile in _PROFILES:
         if first <= corerev and (last is None or corerev <= last):
-            return replace(profile, corerev=corerev,
+            return replace(profile, corerev=corerev, copy_lead=copy_lead(corerev),
                            assumed=corerev not in profile.read_from)
     raise ValueError(f"corerev {corerev}: no profile")
 
