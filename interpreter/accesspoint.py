@@ -136,11 +136,12 @@ class AccessPoint:
             return
         gap = (clock - self.last_end) / self.chip.mhz if self.last_end is not None else None
         self.last_end = end
-        rsp = fcs(struct.pack("<HH", FC_CTS if fc == FC_RTS else FC_ACK, 0) + mpdu[10:16])
+        rts = fc & 0xFC == FC_RTS
+        rsp = fcs(struct.pack("<HH", FC_CTS if rts else FC_ACK, 0) + mpdu[10:16])
         self.chip.rxe.rx_frame(rxe.RxFrame(ofdm_plcp(rsp) + rsp, ra_match=True, bss_match=True,
                                            plcp_us=10, air_us=34),
                                at=end + self.us(SIFS_US))
-        if fc == FC_RTS:
+        if rts:
             return
         body = mpdu[24:]
         if fc == FC_AUTH:
