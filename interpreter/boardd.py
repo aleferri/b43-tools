@@ -40,7 +40,8 @@ its EROM, ChipCommon and PMU, wrappers and PCIe core, the chip's host core,
 PCIe generation and D11 where the options give none, and the PHY and radio
 registers the chip gives (backplane.CHIPS). With --station a station
 (station.py) joins the driver's AP on the virtual chip and uploads to it;
-with --ap an AP (accesspoint.py) answers the driver's station.
+with --ap an AP (accesspoint.py) answers the driver's station. With
+--ssb-ids an SSB chip's cores identify themselves and reset (ssbagent.py).
 
     boardd.py --socket PATH --trace MMIOTRACE [--chip NAME] [--host-core ADDR]
               [--bar-size N] [--pcie-gen 1|2] [--d11 ADDR --corerev N]
@@ -60,6 +61,7 @@ import board
 import core
 import devices
 import replay
+import ssbagent
 import station
 import vchip
 
@@ -153,6 +155,8 @@ def make_board(args, fallback):
         station.Station(chip, args.station_ap, args.station_me, args.station_ssid.encode(),
                         args.station, b.event, mcs=args.station_mcs, bw40=args.station_bw == 40,
                         ppdus=args.station_ppdus, members=args.station_members).attach(b)
+    if args.ssb_ids:
+        ssbagent.wrap(b.cores, args.ssb_ids)
     if args.ap:
         accesspoint.AccessPoint(chip, args.ap_bssid, args.ap_ssid.encode(), args.ap_channel,
                                 b.event, wmm=args.ap_wmm, brcm=args.ap_brcm)
@@ -190,6 +194,10 @@ def add_options(ap):
     ap.add_argument("--station-ppdus", type=int, default=20)
     ap.add_argument("--station-members", type=int, default=16,
                     help="MPDUs of each upload PPDU; 1 sends them unaggregated")
+    ap.add_argument("--ssb-ids", metavar="IDHIGH,...",
+                    type=lambda x: [int(v, 0) for v in x.split(",")],
+                    help="an SSB chip's cores answer these IDHIGH, from the first "
+                    "core's address on (ssbagent.py)")
     ap.add_argument("--ap", action="store_true",
                     help="with --d11: an AP (accesspoint.py) answers the driver's station")
     ap.add_argument("--ap-bssid", type=bytes.fromhex, default=bytes.fromhex("020000432101"),
