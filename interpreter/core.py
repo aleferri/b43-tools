@@ -260,7 +260,8 @@ TX_SERIAL = SprTrigger(spr=0x320, bits=0x8000)
 XMTFIFOCMD_BUSY = HostBusy(spr=0x0A0, bits=0x0001)
 AGGFIFODATA0_GO = HostTaken(spr=0x098, bits=0x8000)
 # Up to corerev 39: the FIFO reset of XMTFIFOCMD reads back clear (ucode33_lcn40
-# mmio-attach: 0x8500 written, 0x0500 read).
+# mmio-attach: 0x8500 written, 0x0500 read; the same on the BCM4312's, corerev
+# 15, at #1215 and #1224).
 XMTFIFOCMD_RESET = HostTaken(spr=0x0A0, bits=0x8000)
 
 CORE24 = Core(corerev=24, isa=psm15, buses=(PHY_D11, RADIO),
@@ -283,7 +284,7 @@ _PROFILES = (
     ((15, 23), Core(corerev=22, isa=psm15, buses=(PHY_D11,),
                     handshakes=(RXE_SUSPEND, CORECTL, CRYPT_GO, ADDR_CMD), tx_go=TX_TEMPLATE,
                     read_from=(15, 16, 17, 19, 20, 21, 22), crypto=CRYPTO,
-                    four_wire=FOUR_WIRE)),
+                    four_wire=FOUR_WIRE, host_regs=(XMTFIFOCMD_RESET,))),
     ((24, 25), replace(CORE24, crypto=CRYPTO24)),
     ((26, 39), CORE24),
     ((40, None), Core(corerev=42, isa=psm15, buses=(PHY_GO, RADIO, TEMPLATE40),
