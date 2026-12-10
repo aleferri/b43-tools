@@ -11,6 +11,8 @@
 # (with --d11, so that the driver gets its frames out), WAIT is the seconds
 # it waits after the up (default 5), MPC=0 turns wl's minimum power
 # consumption off (its watchdog runs), TIMEOUT the boot's (default 300).
+# IOC, VAR, JOIN and TX are the guest's (build-guest.sh): with --ap, JOIN=b43test
+# TX=10.0.0.1,20,1472 has wl join boardd.py's AP and send it data.
 # BOARDX replaces boardx.py, with its options (noisex.py).
 # PCIE=1 puts the board behind a PCI Express root port of a q35 machine
 # (bcm-board then has its PCI Express capability), for bcma's drivers.
@@ -55,7 +57,7 @@ fi
 timeout "${TIMEOUT:-300}" $QEMU -L "$BIOS" -M $MACHINE -m 512 -nographic -vga none \
 	-nic none -no-reboot -icount shift=0,sleep=off \
 	-kernel "$GUEST/vmlinuz" -initrd "$GUEST/initrd.gz" \
-	-append "console=ttyS0 panic=-1 loglevel=4 nokaslr page_alloc.shuffle=0 randomize_kstack_offset=off WAIT=${WAIT:-5} SCAN=${SCAN:-0}${MPC:+ MPC=$MPC}" \
+	-append "console=ttyS0 panic=-1 loglevel=4 nokaslr page_alloc.shuffle=0 randomize_kstack_offset=off WAIT=${WAIT:-5} SCAN=${SCAN:-0}${MPC:+ MPC=$MPC}${IOC:+ IOC=$IOC}${VAR:+ VAR=$VAR}${JOIN:+ JOIN=$JOIN}${TX:+ TX=$TX}" \
 	$BUS -device "bcm-board,socket=$SOCK,bar-size=$BAR,$DEVICE$AT" \
 	>"$DIR/console.log" 2>&1 || true
 wait

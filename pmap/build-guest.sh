@@ -2,9 +2,13 @@
 # Builds the guest pmap.py boots: Ubuntu noble's 6.8.0-151 kernel, and an
 # initramfs with busybox, cfg80211 and the Broadcom STA driver (wl.ko, from
 # broadcom-sta-dkms) that loads wl and brings its interface up, then with
-# SCAN=1 on the kernel's command line asks it for a scan (wscan.c). Everything
+# SCAN=1 on the kernel's command line asks it for a scan (wscan.c). IOC=C=V,...
+# makes wl's ioctls C with the value V (wlioc.c), VAR=NAME=V,... sets its
+# integer iovars (wlvar.c), JOIN=SSID has it join an
+# open network (wljoin.c) and TX=DST,COUNT,LEN[,PRIO] queue UDP datagrams
+# to the IPv4 address DST from 10.0.0.2 (wltx.c), in that order. Everything
 # comes from archive.ubuntu.com; wl.ko is built against the kernel's
-# headers with the host's gcc (CC, HOSTCC), wscan and wlvar statically. With
+# headers with the host's gcc (CC, HOSTCC), the tools statically. With
 # MPC=0 the guest turns wl's minimum power consumption off once it is up, so
 # that the core stays up and wl's watchdog runs without an association.
 #
@@ -67,6 +71,9 @@ for a in sh mount insmod ip sleep cat echo poweroff ls dmesg; do
 done
 "${CC:-gcc}" -static -Os -o "$I/bin/wscan" "$HERE/wscan.c"
 "${CC:-gcc}" -static -Os -o "$I/bin/wlvar" "$HERE/wlvar.c"
+"${CC:-gcc}" -static -Os -o "$I/bin/wlioc" "$HERE/wlioc.c"
+"${CC:-gcc}" -static -Os -o "$I/bin/wljoin" "$HERE/wljoin.c"
+"${CC:-gcc}" -static -Os -o "$I/bin/wltx" "$HERE/wltx.c"
 zstd -dqf "$(find root/lib/modules -name cfg80211.ko.zst)" -o "$I/lib/modules/cfg80211.ko"
 cp wl/wl.ko "$I/lib/modules/"
 cat >"$I/init" <<'EOF'
@@ -84,9 +91,25 @@ for n in /sys/class/net/*; do
 	echo "== up $n"
 	ip link set "$n" up
 	[ -n "${MPC:-}" ] && wlvar "$n" mpc "$MPC"
+	for c in $(echo "${IOC:-}" | tr , ' '); do
+		wlioc "$n" "${c%%=*}" "${c#*=}"
+	done
+	for v in $(echo "${VAR:-}" | tr , ' '); do
+		wlvar "$n" "${v%%=*}" "${v#*=}"
+	done
 	if [ "${SCAN:-0}" = 1 ]; then
 		echo "== scan $n"
 		wscan "$n"
+	fi
+	if [ -n "${JOIN:-}" ]; then
+		echo "== join $n"
+		wljoin "$n" "$JOIN"
+	fi
+	if [ -n "${TX:-}" ]; then
+		echo "== tx $n"
+		set -- $(echo "$TX" | tr , ' ')
+		ip addr add 10.0.0.2/24 dev "$n"
+		wltx "$n" "$@"
 	fi
 done
 sleep "${WAIT:-5}"
