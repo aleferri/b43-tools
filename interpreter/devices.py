@@ -308,7 +308,16 @@ class WriteOneClear:
 # PHY types as in PHY_VER bits 11:8 (b43.h's B43_PHYTYPE_*).
 PHY_BEHAVIOURS = {
     0x04: lambda: [TablePort(None, 0x072, 0x073, 0x074)],                 # N
-    0x05: lambda: [TablePort(None, 0x455, 0x456, 0x457)],                 # LP
+    0x05: lambda: [                                                       # LP
+        TablePort(None, 0x455, 0x456, 0x457),
+        # The HP 550's BCM4312 (mmio-attach): the RX I/Q estimate, busy at
+        # its first read and clear at the next, 147..152 us on; the TX
+        # I/Q-LO calibration's start, polled 149..4376 us, 1834 the median;
+        # the noise measurement's start, 6.6..19.8 ms.
+        BusyBits(0x481, 0x0200, us=100),
+        BusyBits(0x451, 0xC000, us=1800),
+        BusyBits(0x49C, 0x0001, us=6600),
+    ],
     0x07: lambda: [TablePort(None, 0x072, 0x073, 0x074)],                 # HT
     0x08: lambda: [TablePort(None, 0x455, 0x456, 0x457)],                 # LCN
     0x0A: lambda: [                                                       # LCN40

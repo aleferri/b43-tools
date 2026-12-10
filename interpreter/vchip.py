@@ -444,6 +444,16 @@ class Chip:
         elif off in (RADIO_DATA_LOW, RADIO24_DATA):
             self.radio.observe(self.radio_addr & ~self.radio_read_flag, val)
 
+    def radio_high(self, addr):
+        """RADIO_DATA_HIGH, the high half of a radio register: the identity
+        of the radios before corerev 24. A board's source answers the read
+        of the register itself, already the high half."""
+        source = getattr(self.radio, "source", None)
+        value = source(addr) if source is not None else None
+        if value is None:
+            return self.radio.read(addr) >> 16 & 0xFFFF
+        return value & 0xFFFF
+
     def models(self, off, bits):
         """Whether the chip answers a read of off on its own, rather than
         reading back what was written: the registers it has a meaning for
@@ -649,7 +659,7 @@ class Chip:
         if off in (RADIO_DATA_LOW, RADIO24_DATA):
             return host_read(self.radio, self.radio_addr & ~self.radio_read_flag) & 0xFFFF
         if off == RADIO_DATA_HIGH:
-            return host_read(self.radio, self.radio_addr & ~self.radio_read_flag) >> 16 & 0xFFFF
+            return self.radio_high(self.radio_addr & ~self.radio_read_flag)
         if self.mhz and off in (TSF_TIMERLOW, TSF_TIMERHIGH):
             return self.tsf() >> (0 if off == TSF_TIMERLOW else 32) & 0xFFFFFFFF
         if off >= IHR_BASE:
