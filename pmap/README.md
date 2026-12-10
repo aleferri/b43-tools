@@ -186,7 +186,11 @@ them. A guest built before `wlvar` has to be built again (boot.sh stops
 on it). `acc2mmiotrace.py` writes an access log as an mmiotrace of BAR0,
 which b43-next-trace-tools' `mmio2ops` decodes as a capture: b43-next's
 `test/phy_lcn/vboard.sh` scores b43 that way on the CQ57's capture with
-its SROM changed.
+its SROM changed. The guest's `IOC=C=V,...` makes wl's ioctls, `VAR=NAME=V,...` sets
+its integer iovars, `JOIN=SSID` has it join an open network and
+`TX=DST,COUNT,LEN[,PRIO]` send UDP datagrams to an IPv4 address: with
+boardx.py's `--d11 ... --ap`, wl associates to the virtual chip's AP and
+transmits, `IOC=219=1` its frame bursting (WLC_SET_FAKEFRAG).
 
 ## Limits
 

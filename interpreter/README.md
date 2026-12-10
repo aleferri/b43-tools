@@ -238,6 +238,17 @@ instructions per microsecond (`--psm-mhz`): wl sets HOSTF3 bit 12, which
 keeps the ucode's main loop from napping, and at 80 the interpreter cannot
 keep up.
 
+With `--ap` an AP (`accesspoint.py`) answers a driver's station on the
+virtual chip's air: probe responses, open authentication and association,
+ARP replies, the ACKs, and beacons; `--ap-wmm` announces WMM with the TXOP
+limits given, `--ap-brcm` Broadcom's vendor element. With `--ssb-ids` the
+cores of an SSB chip answer their IDHIGH themselves and a TMSLOW reset
+clears the virtual chip's MAC control (`ssbagent.py`): b43-next attaches to
+the HP 550's BCM4312 (`--d11 0x18001000 --corerev 15 --ssb-ids
+0x42439006,0x4243812f,0x424380da,0x42438209`, behind PCIe with pmap's
+`PCIE=1`), where a replay by BAR0 offset gave the capture's order to its
+scan.
+
 With `--chip 4331` the board has the 4331's backplane (`backplane.py`): its
 EROM, ChipCommon with the PMU, the wrappers and the PCIe core's indirect
 ports, the D11 at 0x18001000 as the virtual chip (corerev 29), and the rest
