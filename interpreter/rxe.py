@@ -658,7 +658,7 @@ class RxEngine:
         if clock >= self.t_end:
             return n
         span = max(1, self.t_end - self.t_plcp)
-        return PLCP_LEN + (n - PLCP_LEN) * (clock - self.t_plcp) // span
+        return PLCP_LEN + int((n - PLCP_LEN) * (clock - self.t_plcp) // span)
 
     def kept(self):
         """The frame's bytes without those a restarted copy dropped."""
