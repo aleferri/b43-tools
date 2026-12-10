@@ -248,7 +248,8 @@ clears the virtual chip's MAC control (`ssbagent.py`): b43-next attaches to
 the HP 550's BCM4312 (`--d11 0x18001000 --corerev 15 --ssb-ids
 0x42439006,0x4243812f,0x424380da,0x42438209`, behind PCIe with pmap's
 `PCIE=1`), where a replay by BAR0 offset gave the capture's order to its
-scan.
+scan, and with the directed frame queue valid in MACCMD, as wl, it
+associates to the AP and sends its data.
 
 With `--chip 4331` the board has the 4331's backplane (`backplane.py`): its
 EROM, ChipCommon with the PMU, the wrappers and the PCIe core's indirect
