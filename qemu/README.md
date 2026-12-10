@@ -20,18 +20,24 @@ It is for QEMU 8.2.2, Ubuntu's source (`qemu_8.2.2+ds.orig.tar.xz`):
     cp bcm63268.c hw/mips/
     cp bcm63268_pcie.c hw/pci-host/
     cp bcm63268_pcie.h include/hw/pci-host/
+    cp bcm4704.c hw/mips/
+    cp bcm47xx_pci.c hw/pci-host/
+    cp bcm47xx_pci.h include/hw/pci-host/
     mkdir build && cd build
-    ../configure --target-list=x86_64-softmmu,arm-softmmu,mips-softmmu \
+    ../configure --target-list=x86_64-softmmu,arm-softmmu,mips-softmmu,mipsel-softmmu \
         --enable-fdt=system --disable-install-blobs
-    ninja qemu-system-x86_64 qemu-system-arm qemu-system-mips
+    ninja qemu-system-x86_64 qemu-system-arm qemu-system-mips qemu-system-mipsel
 
 The patch adds the Kconfig and meson entries of the device and of the
-`bcm4708` and `bcm63268` machines, and keeps the build from unpacking the
+`bcm4708`, `bcm63268` and `bcm4704` machines, and keeps the build from unpacking the
 EDK2 images, which the `+ds` tarball does not have. `bcm4708` is a Broadcom Northstar SoC with
 its three PCIe hosts, on which DD-WRT's kernel and `wl` drive a board behind
 PCIe 0 (`bus=pcie0`): `northstar.md` and `northstar/`. `bcm63268` is the
 Netgear D6220's SoC with its PCIe host, on which the D6220's own kernel and
 `wl` drive a board behind it (`bus=pcie0`): `d6220.md` and `d6220/`.
+`bcm4704` is a Silicon Backplane router SoC with its PCI core in host mode,
+on which the Linksys E1200's linux-2.4 kernel and `wl` 5.60.120.19 drive a
+board behind it (`bus=pci0`): `e1200.md` and `e1200/`.
 
     ./boardd.py --socket /tmp/board.sock --trace attach.txt --bar-size 0x8000 &
     qemu-system-x86_64 ... -device bcm-board,socket=/tmp/board.sock,\
