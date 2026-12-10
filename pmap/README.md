@@ -191,6 +191,8 @@ its integer iovars, `JOIN=SSID` has it join an open network and
 `TX=DST,COUNT,LEN[,PRIO]` send UDP datagrams to an IPv4 address: with
 boardx.py's `--d11 ... --ap`, wl associates to the virtual chip's AP and
 transmits, `IOC=219=1` its frame bursting (WLC_SET_FAKEFRAG).
+`txhdr.py` lists the TX headers an access log's DMA was given, in the
+pre-AC format of ucode 598 and later, one line per frame.
 
 ## Limits
 
