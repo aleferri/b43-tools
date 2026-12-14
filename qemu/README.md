@@ -17,6 +17,11 @@ It is for QEMU 8.2.2, Ubuntu's source (`qemu_8.2.2+ds.orig.tar.xz`):
     cp bcm4708.c hw/arm/
     cp bcm4708_pcie.c hw/pci-host/
     cp bcm4708_pcie.h include/hw/pci-host/
+    cp bcm63138.c hw/arm/
+    cp bcm63138_pcie.c hw/pci-host/
+    cp bcm63138_pcie.h include/hw/pci-host/
+    cp bcm63xx_uart.c hw/char/
+    cp bcm63xx_uart.h include/hw/char/
     cp bcm63268.c hw/mips/
     cp bcm63268_pcie.c hw/pci-host/
     cp bcm63268_pcie.h include/hw/pci-host/
@@ -29,12 +34,16 @@ It is for QEMU 8.2.2, Ubuntu's source (`qemu_8.2.2+ds.orig.tar.xz`):
     ninja qemu-system-x86_64 qemu-system-arm qemu-system-mips qemu-system-mipsel
 
 The patch adds the Kconfig and meson entries of the device and of the
-`bcm4708`, `bcm63268` and `bcm4704` machines, and keeps the build from unpacking the
+`bcm4708`, `bcm63138`, `bcm63268` and `bcm4704` machines, and keeps the build from unpacking the
 EDK2 images, which the `+ds` tarball does not have. `bcm4708` is a Broadcom Northstar SoC with
 its three PCIe hosts, on which DD-WRT's kernel and `wl` drive a board behind
 PCIe 0 (`bus=pcie0`): `northstar.md` and `northstar/`. `bcm63268` is the
 Netgear D6220's SoC with its PCIe host, on which the D6220's own kernel and
 `wl` drive a board behind it (`bus=pcie0`): `d6220.md` and `d6220/`.
+`bcm63138` is the SoC of the Fastweb FASTGate (Askey RTV1907), on which a
+BCA 4.16 kernel boots and the FASTGate's `dhd` looks for its 4366c0 behind
+PCIe 0: `fastgate.md` and `fastgate/`. Both BCM63xx machines share the
+peripheral UART, `bcm63xx_uart.c`.
 `bcm4704` is a Silicon Backplane router SoC with its PCI core in host mode,
 on which the Linksys E1200's linux-2.4 kernel and `wl` 5.60.120.19 drive a
 board behind it (`bus=pci0`): `e1200.md` and `e1200/`.
