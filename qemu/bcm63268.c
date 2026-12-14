@@ -23,8 +23,8 @@
 #include "qemu/error-report.h"
 #include "qemu/units.h"
 #include "qemu/bswap.h"
-#include "qemu/fifo8.h"
 #include "hw/boards.h"
+#include "hw/char/bcm63xx_uart.h"
 #include "hw/clock.h"
 #include "hw/irq.h"
 #include "hw/loader.h"
@@ -35,7 +35,6 @@
 #include "hw/qdev-properties.h"
 #include "hw/qdev-properties-system.h"
 #include "hw/sysbus.h"
-#include "chardev/char-fe.h"
 #include "sysemu/reset.h"
 #include "sysemu/sysemu.h"
 #include "exec/address-spaces.h"
@@ -166,161 +165,9 @@ static const TypeInfo bcm_intc_info = {
     .instance_init = bcm_intc_init,
 };
 
-#define TYPE_BCM63XX_UART "bcm63xx-uart"
-OBJECT_DECLARE_SIMPLE_TYPE(BcmUartState, BCM63XX_UART)
-
-#define UART_CONTROL        0x00
-#define UART_RXF_LEVL       0x08
-#define UART_INT_MASK       0x10
-#define UART_INT_STATUS     0x12
-#define UART_DATA           0x16
-#define UART_TXFIFOTHOLD    0x0008
-#define UART_TXFIFOEMT      0x0020
-#define UART_RXFIFONE       0x0800
-#define UART_RX_FIFO        16
-
-/*
- * The BCM63xx UART as bcm63xx_cons.c drives it: characters leave at once,
- * so the TX FIFO is always empty; received ones wait in a FIFO.
- */
-struct BcmUartState {
-    SysBusDevice parent_obj;
-
-    MemoryRegion iomem;
-    CharBackend chr;
-    qemu_irq irq;
-    Fifo8 rx;
-    uint8_t regs[0x20];
-};
-
-static uint16_t bcm_uart_status(BcmUartState *s)
-{
-    return UART_TXFIFOEMT | UART_TXFIFOTHOLD |
-        (fifo8_is_empty(&s->rx) ? 0 : UART_RXFIFONE);
-}
-
-static void bcm_uart_update(BcmUartState *s)
-{
-    qemu_set_irq(s->irq, bcm_uart_status(s) &
-                 lduw_be_p(s->regs + UART_INT_MASK));
-}
-
-static uint64_t bcm_uart_read(void *opaque, hwaddr off, unsigned size)
-{
-    BcmUartState *s = opaque;
-    uint8_t b[8];
-    unsigned i;
-
-    for (i = 0; i < size; i++) {
-        hwaddr o = off + i;
-
-        switch (o) {
-        case UART_RXF_LEVL:
-            b[i] = fifo8_num_used(&s->rx);
-            break;
-        case UART_INT_STATUS:
-        case UART_INT_STATUS + 1:
-            b[i] = bcm_uart_status(s) >> (o == UART_INT_STATUS ? 8 : 0);
-            break;
-        case UART_DATA + 1:
-            b[i] = fifo8_is_empty(&s->rx) ? 0 : fifo8_pop(&s->rx);
-            qemu_chr_fe_accept_input(&s->chr);
-            bcm_uart_update(s);
-            break;
-        default:
-            b[i] = s->regs[o];
-        }
-    }
-    return ldn_be_p(b, size);
-}
-
-static void bcm_uart_write(void *opaque, hwaddr off, uint64_t val,
-                           unsigned size)
-{
-    BcmUartState *s = opaque;
-    uint8_t b[8];
-    unsigned i;
-
-    stn_be_p(b, size, val);
-    for (i = 0; i < size; i++) {
-        hwaddr o = off + i;
-
-        if (o == UART_DATA + 1) {
-            qemu_chr_fe_write_all(&s->chr, &b[i], 1);
-        } else if (o != UART_INT_STATUS && o != UART_INT_STATUS + 1) {
-            s->regs[o] = b[i];
-        }
-    }
-    bcm_uart_update(s);
-}
-
-static const MemoryRegionOps bcm_uart_ops = {
-    .read = bcm_uart_read,
-    .write = bcm_uart_write,
-    .endianness = DEVICE_BIG_ENDIAN,
-    .valid.min_access_size = 1,
-    .valid.max_access_size = 4,
-};
-
-static int bcm_uart_can_receive(void *opaque)
-{
-    BcmUartState *s = opaque;
-
-    return fifo8_num_free(&s->rx);
-}
-
-static void bcm_uart_receive(void *opaque, const uint8_t *buf, int size)
-{
-    BcmUartState *s = opaque;
-
-    fifo8_push_all(&s->rx, buf, size);
-    bcm_uart_update(s);
-}
-
-static void bcm_uart_realize(DeviceState *dev, Error **errp)
-{
-    BcmUartState *s = BCM63XX_UART(dev);
-
-    fifo8_create(&s->rx, UART_RX_FIFO);
-    qemu_chr_fe_set_handlers(&s->chr, bcm_uart_can_receive,
-                             bcm_uart_receive, NULL, NULL, s, NULL, true);
-}
-
-static void bcm_uart_init(Object *obj)
-{
-    BcmUartState *s = BCM63XX_UART(obj);
-
-    memory_region_init_io(&s->iomem, obj, &bcm_uart_ops, s,
-                          TYPE_BCM63XX_UART, sizeof(s->regs));
-    sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->iomem);
-    sysbus_init_irq(SYS_BUS_DEVICE(obj), &s->irq);
-}
-
-static Property bcm_uart_props[] = {
-    DEFINE_PROP_CHR("chardev", BcmUartState, chr),
-    DEFINE_PROP_END_OF_LIST(),
-};
-
-static void bcm_uart_class_init(ObjectClass *klass, void *data)
-{
-    DeviceClass *dc = DEVICE_CLASS(klass);
-
-    dc->realize = bcm_uart_realize;
-    device_class_set_props(dc, bcm_uart_props);
-}
-
-static const TypeInfo bcm_uart_info = {
-    .name = TYPE_BCM63XX_UART,
-    .parent = TYPE_SYS_BUS_DEVICE,
-    .instance_size = sizeof(BcmUartState),
-    .instance_init = bcm_uart_init,
-    .class_init = bcm_uart_class_init,
-};
-
 static void bcm63268_register_types(void)
 {
     type_register_static(&bcm_intc_info);
-    type_register_static(&bcm_uart_info);
 }
 
 type_init(bcm63268_register_types)
@@ -500,6 +347,7 @@ static void bcm63268_init(MachineState *machine)
 
     uart = qdev_new(TYPE_BCM63XX_UART);
     qdev_prop_set_chr(uart, "chardev", serial_hd(0));
+    qdev_prop_set_bit(uart, "big-endian", true);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(uart), &error_fatal);
     memory_region_add_subregion_overlap(sysmem, BCM_UART0,
         sysbus_mmio_get_region(SYS_BUS_DEVICE(uart), 0), 1);
