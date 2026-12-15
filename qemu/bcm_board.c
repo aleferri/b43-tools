@@ -59,9 +59,9 @@ static void board_dma_write(void *opaque, uint64_t addr, const void *buf,
     pci_dma_write(PCI_DEVICE(opaque), addr, buf, len);
 }
 
-static void board_set_irq(void *opaque, bool level)
+static void board_set_irq(void *opaque, uint32_t lines)
 {
-    pci_set_irq(PCI_DEVICE(opaque), level);
+    pci_set_irq(PCI_DEVICE(opaque), lines != 0);
 }
 
 static const BcmBoardLinkOps board_link_ops = {

@@ -16,8 +16,8 @@ typedef struct BcmBoardLinkOps {
     void (*dma_read)(void *opaque, uint64_t addr, void *buf, uint64_t len);
     void (*dma_write)(void *opaque, uint64_t addr, const void *buf,
                       uint64_t len);
-    /* The level of the board's interrupt line, after every reply */
-    void (*set_irq)(void *opaque, bool level);
+    /* The board's interrupt lines, a mask, after every reply */
+    void (*set_irq)(void *opaque, uint32_t lines);
 } BcmBoardLinkOps;
 
 typedef struct BcmBoardLink {
@@ -41,6 +41,10 @@ uint32_t bcm_board_link_request(BcmBoardLink *l, const char *fmt, ...)
 uint64_t bcm_board_link_read(BcmBoardLink *l, hwaddr addr, unsigned size);
 void bcm_board_link_write(BcmBoardLink *l, hwaddr addr, uint64_t val,
                           unsigned size);
+uint64_t bcm_board_link_read_as(BcmBoardLink *l, char op, hwaddr addr,
+                                unsigned size);
+void bcm_board_link_write_as(BcmBoardLink *l, char op, hwaddr addr,
+                             uint64_t val, unsigned size);
 void bcm_board_link_close(BcmBoardLink *l);
 
 #endif

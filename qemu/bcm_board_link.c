@@ -4,10 +4,13 @@
  * The device's MMIO, the vendor part of its configuration space where it
  * has one, and the passing of the virtual clock go to the board over a
  * UNIX socket, one request per line, one reply per request; every reply
- * carries the level of the board's interrupt line.
+ * carries the board's interrupt lines, a mask (a device with one line
+ * takes any as its level).
  *
  *   W <off> <val> <bits>    MMIO write         -> K <irq>
  *   R <off> <bits>          MMIO read          -> V <val> <irq>
+ *   B <off> <val> <bits>    BAR2 write         -> K <irq>
+ *   b <off> <bits>          BAR2 read          -> V <val> <irq>
  *   P <off> <val> <bits>    config write       -> K <irq>
  *   p <off> <bits>          config read        -> V <val> <irq>
  *   T <us>                  time passes        -> K <irq>
@@ -115,7 +118,7 @@ uint32_t bcm_board_link_request(BcmBoardLink *l, const char *fmt, ...)
             return ~0u;
         }
     }
-    l->ops->set_irq(l->opaque, irq != 0);
+    l->ops->set_irq(l->opaque, irq);
     return val;
 }
 
@@ -137,19 +140,32 @@ static void link_tick(void *opaque)
     timer_mod(l->tick, qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) + l->tick_us);
 }
 
-uint64_t bcm_board_link_read(BcmBoardLink *l, hwaddr addr, unsigned size)
+/* An access with the request op names: R and W, b and B */
+uint64_t bcm_board_link_read_as(BcmBoardLink *l, char op, hwaddr addr,
+                                unsigned size)
 {
     link_time(l, l->sync_us);
-    return bcm_board_link_request(l, "R %" HWADDR_PRIx " %x\n", addr,
+    return bcm_board_link_request(l, "%c %" HWADDR_PRIx " %x\n", op, addr,
                                   size * 8);
+}
+
+void bcm_board_link_write_as(BcmBoardLink *l, char op, hwaddr addr,
+                             uint64_t val, unsigned size)
+{
+    link_time(l, l->sync_us);
+    bcm_board_link_request(l, "%c %" HWADDR_PRIx " %" PRIx64 " %x\n", op,
+                           addr, val, size * 8);
+}
+
+uint64_t bcm_board_link_read(BcmBoardLink *l, hwaddr addr, unsigned size)
+{
+    return bcm_board_link_read_as(l, 'R', addr, size);
 }
 
 void bcm_board_link_write(BcmBoardLink *l, hwaddr addr, uint64_t val,
                           unsigned size)
 {
-    link_time(l, l->sync_us);
-    bcm_board_link_request(l, "W %" HWADDR_PRIx " %" PRIx64 " %x\n", addr,
-                           val, size * 8);
+    bcm_board_link_write_as(l, 'W', addr, val, size);
 }
 
 /* Connects to the board and starts its clock: tick_us and sync_us set */

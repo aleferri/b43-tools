@@ -36,11 +36,11 @@ static void soc_board_dma_write(void *opaque, uint64_t addr, const void *buf,
                      MEMTXATTRS_UNSPECIFIED);
 }
 
-static void soc_board_set_irq(void *opaque, bool level)
+static void soc_board_set_irq(void *opaque, uint32_t lines)
 {
     BcmSocBoardState *s = opaque;
 
-    qemu_set_irq(s->irq, level);
+    qemu_set_irq(s->irq, lines != 0);
 }
 
 static const BcmBoardLinkOps soc_board_link_ops = {
