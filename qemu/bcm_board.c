@@ -4,32 +4,13 @@
  * The PCI function has the board's IDs and a BAR0 of its size, and knows
  * nothing of the chip: BAR0 accesses, accesses to the vendor part of the
  * configuration space (0x40-0xff: the BAR0 windows, SPROM control, GPIO...)
- * and the passing of the virtual clock go to the board over a UNIX socket,
- * one request per line, one reply per request; every reply carries the
- * level of the board's interrupt line.
- *
- *   W <off> <val> <bits>    BAR0 write         -> K <irq>
- *   R <off> <bits>          BAR0 read          -> V <val> <irq>
- *   P <off> <val> <bits>    config write       -> K <irq>
- *   p <off> <bits>          config read        -> V <val> <irq>
- *   T <us>                  time passes        -> K <irq>
- *   Q                       end                -> K <irq>
- *
- * Before its reply the board may master the bus, as the chip's DMA engines
- * do, with requests of its own, each answered at once:
- *
- *   M <addr> <len>          read guest memory  -> D <bytes>
- *   S <addr> <bytes>        write guest memory -> A
+ * and the passing of the virtual clock go to the board, by the protocol of
+ * bcm_board_link.c.
  *
  * On a PCI Express bus (q35's pcie-root-port) the function is an endpoint
  * with a version 1 PCI Express capability at 0xd0, as Broadcom's PCIe
  * chips have it, kept here with the extended configuration space: bcma
  * takes no card without it.
- *
- * Numbers in hex, bytes as two hex digits each, in memory order. Time goes
- * before an access when sync-us of virtual time have passed since the last
- * T, and on a timer every tick-us, so that the board runs while the guest
- * waits for its interrupt.
  *
  *   -device bcm-board,socket=board.sock,device-id=0x4365,
  *           subsys-vendor=0x103c,subsys-id=0x2230,revision=1,bar-size=0x8000
@@ -44,9 +25,8 @@
 #include "qapi/error.h"
 #include "qemu/error-report.h"
 #include "qemu/module.h"
-#include "qemu/sockets.h"
-#include "qemu/timer.h"
 #include "qom/object.h"
+#include "hw/misc/bcm_board_link.h"
 
 #define TYPE_BCM_BOARD "bcm-board"
 OBJECT_DECLARE_SIMPLE_TYPE(BcmBoardState, BCM_BOARD)
@@ -57,7 +37,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(BcmBoardState, BCM_BOARD)
 struct BcmBoardState {
     PCIDevice parent_obj;
     MemoryRegion bar0;
-    QEMUTimer *tick;
+    BcmBoardLink link;
 
     char *socket;
     uint16_t device_id;
@@ -65,137 +45,43 @@ struct BcmBoardState {
     uint16_t subsys_id;
     uint8_t revision;
     uint32_t bar_size;
-    uint32_t tick_us;
-    uint32_t sync_us;
-
-    FILE *rx, *tx;
-    char *line;
-    size_t line_size;
-    int64_t last_us;
 };
 
-static void board_lost(BcmBoardState *s)
+static void board_dma_read(void *opaque, uint64_t addr, void *buf,
+                           uint64_t len)
 {
-    error_report("bcm-board: the board stopped answering");
-    fclose(s->tx);
-    fclose(s->rx);
-    s->tx = s->rx = NULL;
+    pci_dma_read(PCI_DEVICE(opaque), addr, buf, len);
 }
 
-/* A read of guest memory the board asked for, answered as D <bytes> */
-static void board_dma_read(BcmBoardState *s, uint64_t addr, uint64_t len)
+static void board_dma_write(void *opaque, uint64_t addr, const void *buf,
+                            uint64_t len)
 {
-    uint8_t *buf = g_malloc(len);
-    uint64_t i;
-
-    pci_dma_read(PCI_DEVICE(s), addr, buf, len);
-    fputs("D ", s->tx);
-    for (i = 0; i < len; i++) {
-        fprintf(s->tx, "%02x", buf[i]);
-    }
-    fputc('\n', s->tx);
-    fflush(s->tx);
-    g_free(buf);
+    pci_dma_write(PCI_DEVICE(opaque), addr, buf, len);
 }
 
-/* A write of guest memory the board asked for, answered as A */
-static bool board_dma_write(BcmBoardState *s, uint64_t addr, const char *hex)
+static void board_set_irq(void *opaque, bool level)
 {
-    size_t n = strspn(hex, "0123456789abcdefABCDEF") / 2, i;
-    uint8_t *buf = g_malloc(n);
-
-    for (i = 0; i < n; i++) {
-        if (sscanf(hex + 2 * i, "%2hhx", &buf[i]) != 1) {
-            g_free(buf);
-            return false;
-        }
-    }
-    pci_dma_write(PCI_DEVICE(s), addr, buf, n);
-    g_free(buf);
-    fputs("A\n", s->tx);
-    fflush(s->tx);
-    return true;
+    pci_set_irq(PCI_DEVICE(opaque), level);
 }
 
-/*
- * Sends one request and reads its reply, serving the board's DMA requests
- * that come before it; the reply's value, 0 for a K.
- */
-static uint32_t board_request(BcmBoardState *s, const char *fmt, ...)
-    G_GNUC_PRINTF(2, 3);
-
-static uint32_t board_request(BcmBoardState *s, const char *fmt, ...)
-{
-    unsigned val = 0, irq = 0;
-    uint64_t addr, len;
-    int pos;
-    va_list ap;
-
-    if (!s->tx) {
-        return ~0u;
-    }
-    va_start(ap, fmt);
-    vfprintf(s->tx, fmt, ap);
-    va_end(ap);
-    fflush(s->tx);
-    for (;;) {
-        if (getline(&s->line, &s->line_size, s->rx) < 0) {
-            board_lost(s);
-            return ~0u;
-        }
-        if (s->line[0] == 'M' &&
-            sscanf(s->line, "M %" SCNx64 " %" SCNx64, &addr, &len) == 2) {
-            board_dma_read(s, addr, len);
-        } else if (s->line[0] == 'S' &&
-                   sscanf(s->line, "S %" SCNx64 " %n", &addr, &pos) == 1 &&
-                   board_dma_write(s, addr, s->line + pos)) {
-            continue;
-        } else if ((s->line[0] == 'V' &&
-                    sscanf(s->line, "V %x %x", &val, &irq) == 2) ||
-                   (s->line[0] == 'K' && sscanf(s->line, "K %x", &irq) == 1)) {
-            break;
-        } else {
-            board_lost(s);
-            return ~0u;
-        }
-    }
-    pci_set_irq(PCI_DEVICE(s), irq != 0);
-    return val;
-}
-
-static void board_time(BcmBoardState *s, uint32_t min_us)
-{
-    int64_t now = qemu_clock_get_us(QEMU_CLOCK_VIRTUAL);
-
-    if (now - s->last_us >= min_us) {
-        board_request(s, "T %" PRIx64 "\n", now - s->last_us);
-        s->last_us = now;
-    }
-}
-
-static void board_tick(void *opaque)
-{
-    BcmBoardState *s = opaque;
-
-    board_time(s, s->tick_us);
-    timer_mod(s->tick, qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) + s->tick_us);
-}
+static const BcmBoardLinkOps board_link_ops = {
+    .dma_read = board_dma_read,
+    .dma_write = board_dma_write,
+    .set_irq = board_set_irq,
+};
 
 static uint64_t bar0_read(void *opaque, hwaddr addr, unsigned size)
 {
     BcmBoardState *s = opaque;
 
-    board_time(s, s->sync_us);
-    return board_request(s, "R %" HWADDR_PRIx " %x\n", addr, size * 8);
+    return bcm_board_link_read(&s->link, addr, size);
 }
 
 static void bar0_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
 {
     BcmBoardState *s = opaque;
 
-    board_time(s, s->sync_us);
-    board_request(s, "W %" HWADDR_PRIx " %" PRIx64 " %x\n", addr, val,
-                  size * 8);
+    bcm_board_link_write(&s->link, addr, val, size);
 }
 
 static const MemoryRegionOps bar0_ops = {
@@ -223,7 +109,7 @@ static uint32_t board_config_read(PCIDevice *pdev, uint32_t addr, int len)
     if (board_config_local(pdev, addr)) {
         return pci_default_read_config(pdev, addr, len);
     }
-    return board_request(s, "p %x %x\n", addr, len * 8);
+    return bcm_board_link_request(&s->link, "p %x %x\n", addr, len * 8);
 }
 
 static void board_config_write(PCIDevice *pdev, uint32_t addr, uint32_t val,
@@ -235,27 +121,20 @@ static void board_config_write(PCIDevice *pdev, uint32_t addr, uint32_t val,
         pci_default_write_config(pdev, addr, val, len);
         return;
     }
-    board_request(s, "P %x %x %x\n", addr, val, len * 8);
+    bcm_board_link_request(&s->link, "P %x %x %x\n", addr, val, len * 8);
 }
 
 static void board_realize(PCIDevice *pdev, Error **errp)
 {
     BcmBoardState *s = BCM_BOARD(pdev);
     uint8_t *c = pdev->config;
-    int fd;
 
     if (!s->socket) {
         error_setg(errp, "bcm-board: socket= is required");
         return;
     }
-    fd = unix_connect(s->socket, errp);
-    if (fd < 0) {
-        return;
-    }
-    s->rx = fdopen(fd, "r");
-    s->tx = fdopen(dup(fd), "w");
-    if (!s->rx || !s->tx) {
-        error_setg_errno(errp, errno, "bcm-board: %s", s->socket);
+    if (!bcm_board_link_connect(&s->link, s->socket, &board_link_ops, s,
+                                errp)) {
         return;
     }
 
@@ -274,10 +153,6 @@ static void board_realize(PCIDevice *pdev, Error **errp)
         error_setg(errp, "bcm-board: no room for the PCI Express capability");
         return;
     }
-
-    s->last_us = qemu_clock_get_us(QEMU_CLOCK_VIRTUAL);
-    s->tick = timer_new_us(QEMU_CLOCK_VIRTUAL, board_tick, s);
-    timer_mod(s->tick, s->last_us + s->tick_us);
 }
 
 static void board_qdev_realize(DeviceState *dev, Error **errp)
@@ -292,13 +167,7 @@ static void board_exit(PCIDevice *pdev)
 {
     BcmBoardState *s = BCM_BOARD(pdev);
 
-    timer_free(s->tick);
-    board_request(s, "Q\n");
-    if (s->tx) {
-        fclose(s->tx);
-        fclose(s->rx);
-    }
-    free(s->line);
+    bcm_board_link_close(&s->link);
 }
 
 static Property board_props[] = {
@@ -308,8 +177,8 @@ static Property board_props[] = {
     DEFINE_PROP_UINT16("subsys-id", BcmBoardState, subsys_id, 0),
     DEFINE_PROP_UINT8("revision", BcmBoardState, revision, 1),
     DEFINE_PROP_UINT32("bar-size", BcmBoardState, bar_size, 0x4000),
-    DEFINE_PROP_UINT32("tick-us", BcmBoardState, tick_us, 1000),
-    DEFINE_PROP_UINT32("sync-us", BcmBoardState, sync_us, 1),
+    DEFINE_PROP_UINT32("tick-us", BcmBoardState, link.tick_us, 1000),
+    DEFINE_PROP_UINT32("sync-us", BcmBoardState, link.sync_us, 1),
     DEFINE_PROP_END_OF_LIST(),
 };
 

@@ -13,7 +13,8 @@ It is for QEMU 8.2.2, Ubuntu's source (`qemu_8.2.2+ds.orig.tar.xz`):
 
     tar xf qemu_8.2.2+ds.orig.tar.xz && cd qemu-8.2.2
     patch -p1 < qemu-8.2.2.patch
-    cp bcm_board.c hw/misc/
+    cp bcm_board_link.c bcm_board.c hw/misc/
+    cp bcm_board_link.h include/hw/misc/
     cp bcm4708.c hw/arm/
     cp bcm4708_pcie.c hw/pci-host/
     cp bcm4708_pcie.h include/hw/pci-host/
@@ -47,6 +48,8 @@ peripheral UART, `bcm63xx_uart.c`.
 `bcm4704` is a Silicon Backplane router SoC with its PCI core in host mode,
 on which the Linksys E1200's linux-2.4 kernel and `wl` 5.60.120.19 drive a
 board behind it (`bus=pci0`): `e1200.md` and `e1200/`.
+
+`bcm_board_link.c` is the protocol below, which `bcm_board.c` (PCI) uses.
 
     ./boardd.py --socket /tmp/board.sock --trace attach.txt --bar-size 0x8000 &
     qemu-system-x86_64 ... -device bcm-board,socket=/tmp/board.sock,\
