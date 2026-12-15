@@ -164,7 +164,45 @@ class TxStatus:
     clock: int
 
 
+XMITSTAT_REGS = (0x170, 0x174)
+XMITSTAT40_REGS = (0x170, 0x174, 0x178, 0x17C)
+
+
+class StatusFifo:
+    """The TX statuses between the ucode and the host's XMITSTAT reads, one
+    entry a status: a package of len(regs) words before corerev 40, two
+    from 40. A read of regs[i] gives word i of the head package, 0 with
+    none; the read of the last register takes the package off (b43 and wl
+    read them in order)."""
+
+    def __init__(self, regs):
+        self.regs = regs
+        self.entries = []
+        self.pkg = 0                # packages of the head entry read
+
+    def __len__(self):
+        return len(self.entries)
+
+    def push(self, st):
+        self.entries.append(st)
+
+    def read(self, off):
+        if not self.entries:
+            return 0
+        i, n = self.regs.index(off), len(self.regs)
+        st = self.entries[0]
+        word = st.words[self.pkg * n + i]
+        if i == n - 1:
+            self.pkg += 1
+            if self.pkg * n >= len(st.words):
+                self.pkg = 0
+                self.entries.pop(0)
+        return word
+
+
 class TxEngine:
+    TXS_REGS = XMITSTAT_REGS
+
     def __init__(self, chip):
         self.chip = chip
         self.fifos = [[] for _ in range(FIFOS)]   # queued frames, bytes
@@ -173,7 +211,8 @@ class TxEngine:
         self.busy_until = None      # clock at which a copy ends
         self.sent = []              # (clock, fifo, bytes, WM0) handed to the PHY
         self.streams = []           # (clock its data streams, clock, fifo, bytes) not in sent yet
-        self.status = []            # TxStatus
+        self.status = []            # TxStatus, every one the ucode wrote
+        self.txs = StatusFifo(self.TXS_REGS)   # those the host has not read
         self.log = []               # (clock, event)
         self.writes = []            # (spr, value) of the ucode, to serve
         self.ack_due = None         # clock by which the sent frame's ACK must start
@@ -188,8 +227,9 @@ class TxEngine:
         self.chip.napping = False
         self.log.append((self.chip.clock, f"queued {len(data)} bytes in FIFO {fifo}"))
 
-    def pop_status(self):
-        return self.status.pop(0) if self.status else None
+    def report(self, st):
+        self.status.append(st)
+        self.txs.push(st)
 
     def publish(self):
         spr = self.chip.m.spr
@@ -330,8 +370,8 @@ class TxEngine:
             spr = c.m.spr
             w0 = (spr.get(SPR_TX_STATUS0 + 1, 0) << 16) | (value & 0xFFFF)
             w1 = (spr.get(SPR_TX_STATUS0 + 3, 0) << 16) | spr.get(SPR_TX_STATUS0 + 2, 0)
-            self.status.append(TxStatus((w0, w1), c.clock))
             self.log.append((c.clock, f"TX status {w0:08x} {w1:08x}"))
+            self.report(TxStatus((w0, w1), c.clock))
         elif n in TPL_DATA:
             addr, half = c.m.spr.get(SPR_TXE0_TPL_PTR, 0) & ~3, 16 * TPL_DATA.index(n)
             c.template.write(addr, c.template.read(addr) & ~(0xFFFF << half) | value << half)
@@ -499,6 +539,8 @@ class TxEngine40(TxEngine):
       computes is not known.
     - The response goes to the aggregation queue manager (aqm_update()), then
       the ucode writes the TX status to SPR 0x08C/0x08D (close_entry())."""
+
+    TXS_REGS = XMITSTAT40_REGS
 
     def __init__(self, chip):
         super().__init__(chip)
@@ -731,5 +773,5 @@ class TxEngine40(TxEngine):
         self.tried = 0
         w[3] = 0
         w[4], w[5], w[6] = 1, bitmap & 0xFFFFFFFF, bitmap >> 32
-        self.status.append(TxStatus(tuple(w), c.clock))
         self.log.append((c.clock, "TX status " + " ".join(f"{x:08x}" for x in w)))
+        self.report(TxStatus(tuple(w), c.clock))

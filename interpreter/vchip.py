@@ -38,8 +38,8 @@ of the address):
                      MACCMD bits and raises IRQ bits by writing them.
   0x180/0x184        TSF; 0x188/0x18C beacon interval (us << 6) and first TBTT.
   0x400 + 2n         SPR n; the profile's host_regs act on host accesses.
-  0x170/0x174        XMITSTAT_0/1: the TX status the ucode reported (txe.py),
-                     a read of 0x174 taking it off the queue; 0 with none.
+  0x170..0x17C       XMITSTAT: the TX status FIFO (txe.StatusFifo), 0x170/0x174
+                     before corerev 40, 0x170..0x17C from 40.
 With dma, the DMA engines (dma.py) at 0x200..0x2FF and the FIFOs' interrupt
 registers from 0x20 move frames between the host's rings, in the memory of
 set_host()'s host, and the TX FIFOs, and the ucode's pushes (rxe.py) to the
@@ -146,8 +146,6 @@ SPR_TX_PHYCTL1 = 0x08A          # the PHY control word 1 in use: sub-band in bit
 SHM_CHANSPEC = 0xA0 // 2        # B43_SHM_SH_CHAN, the primary's sub-band in bits 10:8
 IRQ_MAC_SUSPENDED = 0x0001
 IRQ_DMAINT, IRQ_TFS = 1 << 15, 1 << 29
-XMITSTAT_0, XMITSTAT_1 = 0x170, 0x174
-XMITSTAT = (XMITSTAT_0, XMITSTAT_1)
 HOSTF_WORDS = (0x05E >> 1, 0x060 >> 1, 0x062 >> 1, 0x078 >> 1, 0x0D4 >> 1)
 OBJADDR, OBJDATA, OBJDATA_HI = 0x160, 0x164, 0x166
 OBJ_UCODE, OBJ_SHARED, OBJ_SCRATCH, OBJ_HW, OBJ_RCMTA = range(5)
@@ -407,7 +405,7 @@ class Chip:
         if self.dma is None:
             return 0
         return (IRQ_DMAINT if self.dma.pending() else 0) | \
-            (IRQ_TFS if self.txe.status else 0)
+            (IRQ_TFS if self.txe.txs else 0)
 
     def irq(self):
         """GEN_IRQ_REASON & IRQ_MASK: the interrupt line is up while not 0."""
@@ -424,7 +422,7 @@ class Chip:
         w(f"UCODEREV {self.m.shm[0]:#06x} PATCH {self.m.shm[1]:#06x}\n")
         w(f"MACCONTROL {self.macctl:#010x}, GEN_IRQ_REASON {self.irq_reason():#010x}, "
           f"TX frames queued {sum(len(q) for q in self.txe.fifos)}, sent {len(self.txe.sent)}, "
-          f"statuses queued {len(self.txe.status)}\n")
+          f"statuses queued {len(self.txe.txs)}\n")
         if self.dma is not None:
             w(f"RX frames dropped for want of a buffer {self.dma.dropped}\n")
         w("MMIO registers read without a model (offset: reads):\n")
@@ -459,7 +457,7 @@ class Chip:
         reading back what was written: the registers it has a meaning for
         and the SPRs that have a value."""
         if off in MODELLED or (self.dma is not None and (self.dma.handles(off) or
-                                                         off in XMITSTAT)):
+                                                         off in self.txe.txs.regs)):
             return True
         if self.mhz and off in (TSF_TIMERLOW, TSF_TIMERHIGH):
             return True
@@ -629,11 +627,8 @@ class Chip:
         if self.dma is not None:
             if self.dma.handles(off):
                 return self.dma.read(off)
-            if off == XMITSTAT_0:
-                return self.txe.status[0].words[0] if self.txe.status else 0
-            if off == XMITSTAT_1:
-                st = self.txe.pop_status()
-                return st.words[1] if st else 0
+            if off in self.txe.txs.regs:
+                return self.txe.txs.read(off)
         if off == OBJADDR:
             return self.objaddr
         if off in (OBJDATA, OBJDATA_HI):
