@@ -476,6 +476,11 @@ class Runner:
                          "-icount", "shift=1,sleep=off", "-kernel", zimage,
                          "-device", f"bcm-board,socket={sock},bus=pcie0,"
                          f"bar-size={self.args.bar_size:#x},{self.args.device}"]
+        return self.boot_until_done(q, console)
+
+    def boot_until_done(self, q, console):
+        """QEMU's command q until it exits or the console has the done
+        marker."""
         status = "timeout"
         with open(console, "w") as con:
             p = subprocess.Popen(q, stdout=con, stderr=subprocess.STDOUT,
