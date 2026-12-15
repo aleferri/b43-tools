@@ -15,6 +15,7 @@ It is for QEMU 8.2.2, Ubuntu's source (`qemu_8.2.2+ds.orig.tar.xz`):
     patch -p1 < qemu-8.2.2.patch
     cp bcm_board_link.c bcm_board.c bcm_soc_board.c hw/misc/
     cp bcm_board_link.h bcm_soc_board.h include/hw/misc/
+    cp bcm63178.c hw/arm/
     cp bcm4708.c hw/arm/
     cp bcm4708_pcie.c hw/pci-host/
     cp bcm4708_pcie.h include/hw/pci-host/
@@ -35,7 +36,7 @@ It is for QEMU 8.2.2, Ubuntu's source (`qemu_8.2.2+ds.orig.tar.xz`):
     ninja qemu-system-x86_64 qemu-system-arm qemu-system-mips qemu-system-mipsel
 
 The patch adds the Kconfig and meson entries of the devices and of the
-`bcm4708`, `bcm63138`, `bcm63268` and `bcm4704` machines, and keeps the build from unpacking the
+`bcm4708`, `bcm63138`, `bcm63178`, `bcm63268` and `bcm4704` machines, and keeps the build from unpacking the
 EDK2 images, which the `+ds` tarball does not have. `bcm4708` is a Broadcom Northstar SoC with
 its three PCIe hosts, on which DD-WRT's kernel and `wl` drive a board behind
 PCIe 0 (`bus=pcie0`): `northstar.md` and `northstar/`. `bcm63268` is the
@@ -48,6 +49,12 @@ peripheral UART, `bcm63xx_uart.c`.
 `bcm4704` is a Silicon Backplane router SoC with its PCI core in host mode,
 on which the Linksys E1200's linux-2.4 kernel and `wl` 5.60.120.19 drive a
 board behind it (`bus=pci0`): `e1200.md` and `e1200/`.
+`bcm63178` is the BCM6755 family's SoC with its integrated WLAN, the
+RAX50v2's 2.4 GHz: Cortex-A7 cores, their GIC-400, PSCI and the PL011 of
+mainline's `bcm63178.dtsi`, for a mainline kernel, and the WLAN's backplane
+(16 MiB at 0x84000000) as `bcm_soc_board.c`'s region, served by the board
+over `wlan-socket=` (`-M bcm63178,wlan-socket=S,wlan-irq=SPI`). `bcm63178/smoke.sh`
+makes wl's first reads through it against a capture.
 
 `bcm_board_link.c` is the protocol below, which `bcm_board.c` (PCI) and
 `bcm_soc_board.c` (a SoC's MMIO region and line) share.
