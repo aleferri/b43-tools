@@ -572,11 +572,20 @@ class TxEngine40(TxEngine):
       computes is not known.
     - The response goes to the aggregation queue manager (aqm_update()), then
       the ucode writes the TX status to SPR 0x08C/0x08D (close_entry()).
+    - Bit 0 of TXE0_STATUS (SPR 0x087) is set while a FIFO is ready and the
+      TX status FIFO has room. On the BCM4352 (RT-AC56U) with b43-next's
+      status reads held, 784.2 sends about 15 frames, then stops with SPR
+      0x087 = 0x0400 and SPR 0x21C = 0x0002 (FIFO 1 ready) until the host
+      reads again; it reads 0x0401 while it sends (b43-next#18). An open
+      ucode that picks from SPR 0x21C alone writes past the host's read
+      position; one that also waits for this bit comes through.
     - The BMCCmd commands with a bit in bmc_hold wait while the TX status
       FIFO is full, their bits set, until a read frees an entry: a
       hypothesis. 784.2 waits for Consume (bit 8) between package 1's slots
       7..1 and its slot 0 (ucode42 0x0698, ucode40 0x06A5) and for
-      Aggregate (bit 9) before a send (0x12A2, 0x12DE)."""
+      Aggregate (bit 9) before a send (0x12A2, 0x12DE). On the BCM4352 with
+      the reads held, both complete within a few polls of SPR 0x0A4
+      (b43-next#18), so the chip does not hold them."""
 
     TXS_REGS = XMITSTAT40_REGS
 
@@ -616,6 +625,8 @@ class TxEngine40(TxEngine):
         spr[SPR_TXE40_FIFO_RDY] = spr.get(SPR_TXE40_FIFO_RDY, 0) & ~0xFF | rdy
         # a hypothesis: the DMA descriptors waiting, two a frame (header, body)
         spr[SPR_TXE40_DESCS] = 2 * waiting
+        spr[SPR_TXE0_STATUS] = spr.get(SPR_TXE0_STATUS, 0) & ~TXE0_STATUS_FRAME | \
+            (TXE0_STATUS_FRAME if rdy and not self.txs.full() else 0)
 
     def service(self, n, value):
         c = self.chip
@@ -727,7 +738,9 @@ class TxEngine40(TxEngine):
         spr[SPR_TXE40_FIFO] = spr.get(SPR_TXE40_FIFO, value) & ~done
 
     def txs_read(self):
-        """A read freed an entry: the BMCCmd commands held for one complete."""
+        """A read freed an entry: TXE0_STATUS bit 0 again if a FIFO is ready,
+        and the BMCCmd commands held for one complete."""
+        self.publish()
         if not self.bmc_held or self.txs.full():
             return
         held, self.bmc_held = self.bmc_held, []
@@ -841,3 +854,4 @@ class TxEngine40(TxEngine):
         w[4], w[5], w[6] = 1, bitmap & 0xFFFFFFFF, bitmap >> 32
         self.log.append((c.clock, "TX status " + " ".join(f"{x:08x}" for x in w)))
         self.report(TxStatus(tuple(w), c.clock))
+        self.publish()
