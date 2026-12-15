@@ -146,8 +146,31 @@ Then it takes the chip down and tries again.
 The FASTGate's own log (its `data` MTD) has the same lines: the 1.75 MiB,
 the adjustment to 0x240000, the RTV1907VWC3 map.
 
+## The dongle
+
+`bcm-dongle` runs the 4366c0's own CPU on the same chip: the ROM at 0, the
+RAM at 0x200000, the backplane served by `interpreter/dongled.py`, the GIC
+at the CA7's third region, 0x18310000, its base the CPU's CBAR. The RAM is
+what dhd left (`pmap/acc2ram.py` from boardx's log):
+
+    pmap/acc2ram.py acc.log 0x200000 0x400000 ram.bin
+    interpreter/dongled.py --socket dongle.sock --chip 43664 --dump after-dhd.txt \
+        --rom rom.bin --efw full.txt.gz --log dongle.log --console console.txt &
+    qemu-system-arm -machine bcm-dongle,socket=dongle.sock,memory-backend=ram,\
+    gic-base=0x18310000 \
+        -object memory-backend-file,id=ram,size=4M,mem-path=ram.bin,share=on \
+        -device loader,file=rom.bin,addr=0,force-raw=on -display none
+
+`--efw` is the firmware's own trace of its D11 core (b43-next-traces,
+`efw-full`): its D11, PHY and radio reads come from it. The firmware
+patches its ROM (224 of 512 entries), takes the backplane to HT, finds
+dhd's NVRAM, attaches wl0 ("chiprev 4 corerev 65 ... band 5G, phy_type 11
+phy_rev 33", "Broadcom BCM43664 802.11 Wireless Controller 10.10.122.309")
+and writes pciedev_shared's address, 0x294d0c, in its RAM's last word. Its
+console is in RAM; ChipCommon's UART it only polls.
+
 ## Not there
 
-- The dongle: nothing runs on the CA7, dhd stops at step 8.
+- The two sides together: dhd and the dongle run apart.
 - The Runner: `rdpa_stub` answers that there is no traffic.
 - CPU1, the NAND and HS SPI controllers, the switch, DSL, USB.

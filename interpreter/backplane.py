@@ -34,7 +34,8 @@ CORE_SIZE = 0x1000
 
 MFG_ARM, MFG_BRCM = 0x43B, 0x4BF
 
-CCS_ALPAVAIL, CCS_HTAVAIL = 0x10000, 0x20000
+CCS_FORCEHT, CCS_HTAREQ = 0x2, 0x10
+CCS_ALPAVAIL, CCS_HTAVAIL, CCS_BP_ON_HT = 0x10000, 0x20000, 0x80000
 OTPS_READY = 0x1000
 PST_HTAVAIL, PST_ALPAVAIL = 0x4, 0x8
 ILP_HZ = 32768
@@ -189,13 +190,28 @@ class Memory:
 class Sysmem(Registers):
     """SYSMEM's registers: bankidx selects the bank whose bankinfo reads,
     from the chip's table (sysmem_banks); a bank it does not give, and the
-    rest, are the capture's."""
-    BANKIDX, BANKINFO = 0x10, 0x40
-    MODELLED = frozenset((BANKIDX,))
+    rest, are the capture's.
 
-    def __init__(self, banks):
+    And the ROM's patches, sbsocram.h's CAM: a write command (cambankcmdreg,
+    0x30) puts cambankdatareg (0x34), a ROM address with its valid bit, in
+    the entry it names; enabling them (cambankpatchctrl, 0x28) puts each
+    valid entry's patch, patch_bytes of the table at cambankpatchtblbaseaddr
+    (0x2C), over the ROM at its address. A patch is applied through mem,
+    the chip's memory as its CPU sees it (read, write_rom), which only a
+    board that runs the chip's CPU has."""
+    BANKIDX, PATCHCTRL, PATCHTBL, CAMCMD, CAMDATA, BANKINFO = \
+        0x10, 0x28, 0x2C, 0x30, 0x34, 0x40
+    MODELLED = frozenset((BANKIDX, PATCHCTRL, PATCHTBL, CAMCMD, CAMDATA))
+    PATCH_ENABLE = 0x80000000
+    CMD_DONE, CMD_WRITE, CMD_READ = 0x80000000, 0x20000, 0x10000
+    CMD_INDEX, CAM_VALID = 0xFFFF, 0x1
+
+    def __init__(self, banks, patch_bytes=None):
         super().__init__()
         self.banks = banks
+        self.patch_bytes = patch_bytes
+        self.cam = {}
+        self.mem = None
 
     def models(self, off, bits):
         if off == self.BANKINFO:
@@ -205,7 +221,40 @@ class Sysmem(Registers):
     def read(self, off):
         if off == self.BANKINFO:
             return self.banks[self.regs.get(self.BANKIDX, 0)]
+        if off == self.CAMCMD:
+            return self.CMD_DONE
         return super().read(off)
+
+    def write(self, off, val):
+        super().write(off, val)
+        if off == self.CAMCMD:
+            idx = val & self.CMD_INDEX
+            if val & self.CMD_WRITE:
+                self.cam[idx] = self.regs.get(self.CAMDATA, 0)
+            elif val & self.CMD_READ:
+                self.regs[self.CAMDATA] = self.cam.get(idx, 0)
+        elif off == self.PATCHCTRL and val & self.PATCH_ENABLE:
+            self.patch()
+
+    def patch(self):
+        if self.mem is None or self.patch_bytes is None:
+            return
+        table, n = self.regs.get(self.PATCHTBL, 0), self.patch_bytes
+        for idx, entry in sorted(self.cam.items()):
+            if entry & self.CAM_VALID:
+                self.mem.write_rom(entry & ~self.CAM_VALID,
+                                   self.mem.read(table + idx * n, n))
+
+
+class Gci(Registers):
+    """The GCI core's registers the firmware waits on: a command written to
+    0x318 with its busy bit (31) is done at once, as the 43664's firmware
+    polls for after ipxotp_init. The rest is the capture's."""
+    COMMAND, BUSY = 0x318, 0x80000000
+    MODELLED = frozenset((COMMAND,))
+
+    def write(self, off, val):
+        super().write(off, val & ~self.BUSY if off == self.COMMAND else val)
 
 
 class Rom(Registers):
@@ -302,9 +351,13 @@ class ChipCommon(Pmu):
     a capture of it can start, the chip status where the chip gives it (a
     capture reads 0x2C under the EROM's window too), the core clock status,
     the OTP's ready bit where the chip names the PMU resource that powers
-    the OTP, and the PMU (Pmu). The rest is the capture's."""
+    the OTP, the PMU (Pmu), and the first UART where caps counts one: what
+    the chip's CPU sends it is in console. The rest is the capture's."""
     READONLY = Pmu.READONLY | {0x000, 0x004, 0x0AC, 0x0FC}
     MODELLED = Pmu.MODELLED | {0x000, 0x004, 0x0AC, 0x0FC, 0x1E0}
+    UART = range(0x300, 0x308)
+    UART_LCR_DLAB = 0x80
+    UART_LSR_IDLE = 0x60
 
     def __init__(self, chip):
         super().__init__(chip, {0x000: chip["chipid"], 0x004: chip["caps"],
@@ -317,10 +370,23 @@ class ChipCommon(Pmu):
         if self.otp_res is not None:
             self.MODELLED = self.MODELLED | {0x010}
             self.READONLY = self.READONLY | {0x010}
+        self.console = bytearray()
+        if chip["caps"] & 3:
+            self.MODELLED = self.MODELLED | set(self.UART)
+            self.regs[0x305] = self.UART_LSR_IDLE
+            self.READONLY = self.READONLY | {0x305}
+
+    def write(self, off, val):
+        if off == 0x300 and not self.regs.get(0x303, 0) & self.UART_LCR_DLAB:
+            self.console.append(val & 0xFF)
+            return
+        super().write(off, val)
 
     def read(self, off):
         if off == 0x1E0:
-            return self.regs.get(off, 0) | CCS_ALPAVAIL | CCS_HTAVAIL
+            ccs = self.regs.get(off, 0)
+            on_ht = CCS_BP_ON_HT if ccs & (CCS_FORCEHT | CCS_HTAREQ) else 0
+            return ccs | CCS_ALPAVAIL | CCS_HTAVAIL | on_ht
         if off == 0x010:
             return OTPS_READY if self.read(0x60C) & 1 << self.otp_res else 0
         return super().read(off)
@@ -608,7 +674,9 @@ EROM_43664 = [
 # its own) and chip status, the PMU's capabilities, resource masks and
 # tables are the reading's, D11 is not modelled: a dongle's host does not
 # reach it. SYSMEM: its banks' info, a ROM at 0 and the RAM at 0x200000,
-# behind BAR2 through the BAR1 window (configuration 0x84).
+# behind BAR2 through the BAR1 window (configuration 0x84); its ROM patches
+# cover 16 bytes each, the size with which the FASTGate's rtecdc.bin gets
+# past them on bcm-dongle (with 8 or 4 it stops after SYSMEM's banks).
 CHIPS["43664"] = {
     "chipid": 0x1004AA90,
     "caps": 0x58400009,
@@ -633,6 +701,9 @@ CHIPS["43664"] = {
     "pcie_gen": 2,
     "pmu": 0x18005000,
     "sysmem": 0x18002000,
+    "patch_bytes": 16,
+    "d11_core": 0x18001000,
+    "gci": 0x18006000,
     "sysmem_banks": {0x0: 0x0F0003CF, 0x1: 0x0F000393,
                      **{b: 0x0F00061F for b in range(0x2, 0x9)},
                      **{b: 0x0F00060F for b in range(0x9, 0xD)},
@@ -660,8 +731,10 @@ def cores(name):
     out[0x18000000] = ChipCommon(chip)
     if "pmu" in chip:
         out[chip["pmu"]] = Pmu(chip)
+    if "gci" in chip:
+        out[chip["gci"]] = Gci()
     if "sysmem" in chip:
-        out[chip["sysmem"]] = Sysmem(chip["sysmem_banks"])
+        out[chip["sysmem"]] = Sysmem(chip["sysmem_banks"], chip.get("patch_bytes"))
     out[chip["host"]] = PCIe2Core() if chip.get("pcie_gen") == 2 else PCIeCore()
     for idx, c in enumerate(chip["components"]):
         for addr in (*c.mwraps, *c.swraps):

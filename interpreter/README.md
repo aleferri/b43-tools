@@ -271,6 +271,16 @@ capture holds its attach, the chip gives what the attach reads beyond the
 backplane: the OTP's PMU resource, a PLL control word, and the PHY and
 radio identity registers.
 
+`dongled.py` serves the same board to the chip's own CPU: QEMU's
+`bcm-dongle` machine (`../qemu/`) runs a FullMAC chip's firmware, and its
+accesses to the backplane go to the cores' models by address, the rest to an
+efw-bpdump dump (`--dump`). With `--chip 43664` the board has the
+4366c0's backplane, SYSMEM with its ROM patches, the GCI's commands done at
+once and ChipCommon's UART; with `--efw` the D11 core answers from a trace
+of the firmware's own accesses to it (`efw.py`, b43-next-traces' efw
+traces), as a capture answers a host. `../qemu/fastgate.md` boots the
+FASTGate's firmware on it.
+
 `lockstep.py` co-simulates a host op stream with the ucode as one machine:
 the PSM starts at PC 0 on PSM_RUN and runs `--cycles` instructions after
 every host operation, over shared memory and an IHR register file the
