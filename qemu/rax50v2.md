@@ -1,0 +1,53 @@
+# The RAX50v2 on the bcm63178 board
+
+The Netgear RAX50v2's 2.4 GHz is the BCM63178's integrated WLAN (D11 core
+rev 130, AX-PHY rev 51, radio 20704), run on the router by wlshim, the
+RAX50v2 project's module that wraps Broadcom's wl core
+(github.com/negrusti/RAX50v2). Here the same kernel, DTB and wlshim boot on
+the `bcm63178` machine, its WLAN's backplane served by the board over a
+socket, so that `pmap.py --rax50v2` changes the NVRAM and sees what wl
+writes.
+
+## What the guest is made of
+
+| | from |
+|---|---|
+| kernel, modules, DTB | the RAX50v2 project's `kernel/`: mainline at `kernel/BASE`, its patches, `rax50v2_defconfig` with `CONFIG_CMDLINE_FORCE` off; `zImage modules broadcom/bcm6750-netgear-rax50v2.dtb` |
+| `wlshim.ko` | the project's `wlshim/`, built against that kernel as its README says: the wl core `wl.o_saved-63178-arm` (17.10.188.6401) and the GPL `impl87/main` of Asuswrt-Merlin's `release/src-rt-5.04axhnd.675x` |
+| `RAX50v2.nvm` | the stock firmware (`RAX50v2-V1.1.7.40_2.1.36.chk`): `tools/rax50img.py split`, then `etc/wlan/nvram/RAX50v2.nvm` from the rootfs (md5 `5aa1822c9a504162ee6cea2405e4d139`) |
+
+`rax50v2/build.sh KBUILD WLSHIM_KO NVRAM OUT` puts them in OUT with
+`init` (`rax50v2/init.c`) and the DTB with the devices the machine lacks
+(NAND, PCIe, Ethernet and switch, USB, LEDs, keys, SPI, RNG, watchdog,
+PL081) disabled. `rax50v2/initramfs.py OUT CPIO [KEY=VALUE]...` makes an
+initramfs: init, `rfkill.ko`, `cfg80211.ko` and `wlshim.ko` with wlshim's
+defaults (`up=1`: attach and up at load, on channel 1, as mmio-cold-2g6's
+"wlshim load"), the NVRAM as `/lib/firmware/wlshim/RAX50v2.nvm` with the
+changes given. It is not compressed and is padded to a size only OUT sets,
+so that every NVRAM gives the guest the same memory layout: the DMA
+addresses wl writes are then the same in every run.
+
+## Booting
+
+    qemu-system-arm -M bcm63178,wlan-socket=S,wlan-irq=46 -m 512 \
+        -icount shift=1,sleep=off -kernel OUT/zImage -dtb OUT/rax50v2.dtb \
+        -initrd CPIO -nographic -no-reboot \
+        -append "console=ttyAMA0,115200 earlycon keep_bootcon maxcpus=1 rdinit=/init SETTLE=1"
+
+with `pmap/boardx.py --socket S --trace mmio-cold-2g6 --bar-size 0x1000000
+--d11-offset 0x1000` serving the WLAN. SPI 46 is the D11 MAC's line in the
+DTB (`d11mac`); the M2M's (45) is not wired, the board having one.
+
+- `keep_bootcon`: once the PL011 driver takes the console over, the guest's
+  output stops on this machine; the boot console keeps it.
+- The DTB has no PSCI node, so the kernel cannot power off: init prints
+  `rax50v2-init: done` and pmap stops QEMU there.
+- With icount the attach and the up take 1 s of the guest's time
+  (`wlc_up: 0 (pub->up 1)`), and a run some seconds.
+
+## Mapping the NVRAM
+
+    pmap.py QEMU TRACES bcm63178-rev2/rax50v2/traces/mmio-cold-2g6/mmio-redacted.txt.gz \
+        --rax50v2 OUT --nvram OUT/RAX50v2.nvm --nvram-map --only '^nvram:sb/0/'
+
+or `--sets FILE` for chosen values. The baselines repeat exactly (no noise).

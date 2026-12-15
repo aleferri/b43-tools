@@ -55,6 +55,8 @@ mainline's `bcm63178.dtsi`, for a mainline kernel, and the WLAN's backplane
 (16 MiB at 0x84000000) as `bcm_soc_board.c`'s region, served by the board
 over `wlan-socket=` (`-M bcm63178,wlan-socket=S,wlan-irq=SPI`). `bcm63178/smoke.sh`
 makes wl's first reads through it against a capture.
+`rax50v2.md` boots the RAX50v2's own kernel and wlshim on it, for pmap's
+`--rax50v2`.
 
 `bcm_board_link.c` is the protocol below, which `bcm_board.c` (PCI) and
 `bcm_soc_board.c` (a SoC's MMIO region and line) share.
