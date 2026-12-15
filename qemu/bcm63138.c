@@ -489,6 +489,7 @@ static void bcm63138_init(MachineState *machine)
         DeviceState *pcie = qdev_new(TYPE_BCM63138_PCIE_HOST);
 
         qdev_prop_set_uint32(pcie, "window-base", B_PCIE_WINDOW(n));
+        qdev_prop_set_uint8(pcie, "index", n);
         busdev = SYS_BUS_DEVICE(pcie);
         sysbus_realize_and_unref(busdev, &error_fatal);
         sysbus_mmio_map(busdev, 0, B_PCIE_BASE(n));

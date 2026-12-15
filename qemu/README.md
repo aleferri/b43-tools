@@ -43,8 +43,9 @@ PCIe 0 (`bus=pcie0`): `northstar.md` and `northstar/`. `bcm63268` is the
 Netgear D6220's SoC with its PCIe host, on which the D6220's own kernel and
 `wl` drive a board behind it (`bus=pcie0`): `d6220.md` and `d6220/`.
 `bcm63138` is the SoC of the Fastweb FASTGate (Askey RTV1907), on which a
-BCA 4.16 kernel boots and the FASTGate's `dhd` looks for its 4366c0 behind
-PCIe 0: `fastgate.md` and `fastgate/`. Both BCM63xx machines share the
+BCA 4.16 kernel boots and the FASTGate's `dhd` drives its 4366c0 behind
+PCIe 0, with BAR2, the dongle's memory (`bar2-size`): `fastgate.md` and
+`fastgate/`. Both BCM63xx machines share the
 peripheral UART, `bcm63xx_uart.c`.
 `bcm4704` is a Silicon Backplane router SoC with its PCI core in host mode,
 on which the Linksys E1200's linux-2.4 kernel and `wl` 5.60.120.19 drive a

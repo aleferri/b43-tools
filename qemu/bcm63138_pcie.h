@@ -27,6 +27,7 @@ struct BCM63138PCIeHostState {
     qemu_irq irq;
 
     uint32_t window_base;
+    uint8_t index;
     uint32_t reg[BCM63138_PCIE_REGS_SIZE / 4];
     uint32_t rc_wmask[0x400 / 4];
     uint32_t intr_mask;

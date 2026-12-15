@@ -5,7 +5,8 @@
  * nothing of the chip: BAR0 accesses, accesses to the vendor part of the
  * configuration space (0x40-0xff: the BAR0 windows, SPROM control, GPIO...)
  * and the passing of the virtual clock go to the board, by the protocol of
- * bcm_board_link.c.
+ * bcm_board_link.c. With bar2-size a 64-bit BAR2 of that size, a FullMAC
+ * dongle's memory window, goes too.
  *
  * On a PCI Express bus (q35's pcie-root-port) the function is an endpoint
  * with a version 1 PCI Express capability at 0xd0, as Broadcom's PCIe
@@ -14,6 +15,7 @@
  *
  *   -device bcm-board,socket=board.sock,device-id=0x4365,
  *           subsys-vendor=0x103c,subsys-id=0x2230,revision=1,bar-size=0x8000
+ *           [,bar2-size=0x800000]
  *
  * This work is licensed under the terms of the GNU GPL, version 2 or later.
  */
@@ -37,6 +39,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(BcmBoardState, BCM_BOARD)
 struct BcmBoardState {
     PCIDevice parent_obj;
     MemoryRegion bar0;
+    MemoryRegion bar2;
     BcmBoardLink link;
 
     char *socket;
@@ -45,6 +48,7 @@ struct BcmBoardState {
     uint16_t subsys_id;
     uint8_t revision;
     uint32_t bar_size;
+    uint32_t bar2_size;
 };
 
 static void board_dma_read(void *opaque, uint64_t addr, void *buf,
@@ -87,6 +91,28 @@ static void bar0_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
 static const MemoryRegionOps bar0_ops = {
     .read = bar0_read,
     .write = bar0_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+    .impl = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+static uint64_t bar2_read(void *opaque, hwaddr addr, unsigned size)
+{
+    BcmBoardState *s = opaque;
+
+    return bcm_board_link_read_as(&s->link, 'b', addr, size);
+}
+
+static void bar2_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
+{
+    BcmBoardState *s = opaque;
+
+    bcm_board_link_write_as(&s->link, 'B', addr, val, size);
+}
+
+static const MemoryRegionOps bar2_ops = {
+    .read = bar2_read,
+    .write = bar2_write,
     .endianness = DEVICE_LITTLE_ENDIAN,
     .valid = { .min_access_size = 1, .max_access_size = 4 },
     .impl = { .min_access_size = 1, .max_access_size = 4 },
@@ -148,6 +174,12 @@ static void board_realize(PCIDevice *pdev, Error **errp)
                           "bcm-board-bar0", s->bar_size);
     pci_register_bar(pdev, 0, PCI_BASE_ADDRESS_SPACE_MEMORY |
                      PCI_BASE_ADDRESS_MEM_TYPE_64, &s->bar0);
+    if (s->bar2_size) {
+        memory_region_init_io(&s->bar2, OBJECT(s), &bar2_ops, s,
+                              "bcm-board-bar2", s->bar2_size);
+        pci_register_bar(pdev, 2, PCI_BASE_ADDRESS_SPACE_MEMORY |
+                         PCI_BASE_ADDRESS_MEM_TYPE_64, &s->bar2);
+    }
 
     if (pci_is_express(pdev) && pcie_endpoint_cap_v1_init(pdev, EXP_CAP) < 0) {
         error_setg(errp, "bcm-board: no room for the PCI Express capability");
@@ -177,6 +209,7 @@ static Property board_props[] = {
     DEFINE_PROP_UINT16("subsys-id", BcmBoardState, subsys_id, 0),
     DEFINE_PROP_UINT8("revision", BcmBoardState, revision, 1),
     DEFINE_PROP_UINT32("bar-size", BcmBoardState, bar_size, 0x4000),
+    DEFINE_PROP_UINT32("bar2-size", BcmBoardState, bar2_size, 0),
     DEFINE_PROP_UINT32("tick-us", BcmBoardState, link.tick_us, 1000),
     DEFINE_PROP_UINT32("sync-us", BcmBoardState, link.sync_us, 1),
     DEFINE_PROP_END_OF_LIST(),

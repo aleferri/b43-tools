@@ -203,6 +203,7 @@ static void bcm_pcie_realize(DeviceState *dev, Error **errp)
     BCM63138PCIeHostState *s = BCM63138_PCIE_HOST(dev);
     PCIHostState *phb = PCI_HOST_BRIDGE(dev);
     SysBusDevice *sbd = SYS_BUS_DEVICE(dev);
+    g_autofree char *name = g_strdup_printf("pcie%u", s->index);
 
     memory_region_init_io(&s->regs, OBJECT(s), &bcm_pcie_ops, s,
                           "bcm63138-pcie.regs", BCM63138_PCIE_REGS_SIZE);
@@ -216,7 +217,7 @@ static void bcm_pcie_realize(DeviceState *dev, Error **errp)
     sysbus_init_mmio(sbd, &s->window);
     sysbus_init_irq(sbd, &s->irq);
 
-    phb->bus = pci_register_root_bus(dev, "pcie0", bcm_pcie_set_irq,
+    phb->bus = pci_register_root_bus(dev, name, bcm_pcie_set_irq,
                                      bcm_pcie_map_irq, s, &s->mem,
                                      get_system_io(), 0, PCI_NUM_PINS,
                                      TYPE_PCIE_BUS);
@@ -225,6 +226,7 @@ static void bcm_pcie_realize(DeviceState *dev, Error **errp)
 static Property bcm_pcie_props[] = {
     DEFINE_PROP_UINT32("window-base", BCM63138PCIeHostState, window_base,
                        0x90000000),
+    DEFINE_PROP_UINT8("index", BCM63138PCIeHostState, index, 0),
     DEFINE_PROP_END_OF_LIST(),
 };
 
