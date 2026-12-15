@@ -240,7 +240,11 @@ keep up.
 
 The TX status FIFO (`txe.StatusFifo`) is unbounded; `--txs-depth N` makes
 it a ring of N entries whose read and write positions are compared alone,
-which loses N statuses each time the ucode gets N ahead of the host.
+which loses N statuses each time the ucode gets N ahead of the host. On
+corerev 40+ `--txs-hold BITS` holds the BMCCmd commands with those bits
+(0x100 Consume, 0x200 Aggregate) while it is full, a hypothesis: 784.2 waits
+for Consume in the middle of a status and for Aggregate before a send, the
+open ucode for neither.
 
 With `--ap` an AP (`accesspoint.py`) answers a driver's station on the
 virtual chip's air: probe responses, open authentication and association,

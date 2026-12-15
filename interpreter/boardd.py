@@ -146,6 +146,10 @@ def make_board(args, fallback):
     if args.framelen_short is not None:
         chip.rxe.framelen_short = args.framelen_short
     chip.txe.txs.depth = args.txs_depth
+    if args.txs_hold:
+        if args.corerev < 40:
+            raise SystemExit("--txs-hold: the BMC of corerev 40+")
+        chip.txe.bmc_hold = args.txs_hold
     b.cores[args.d11] = chip if args.chip is None else backplane.ClockControl(chip)
     if args.chip is not None:
         def bp_read(addr):
@@ -186,6 +190,9 @@ def add_options(ap):
     ap.add_argument("--txs-depth", type=int, metavar="N",
                     help="the TX status FIFO as a ring of N entries (txe.StatusFifo; "
                     "default unbounded)")
+    ap.add_argument("--txs-hold", type=lambda x: int(x, 0), default=0, metavar="BITS",
+                    help="corerev 40+: the BMCCmd commands that wait while the TX status "
+                    "FIFO is full, a hypothesis (0x100 Consume, 0x200 Aggregate)")
     ap.add_argument("--framelen-short", type=int, metavar="N",
                     help="bytes of a frame SPR_RXE_FRAMELEN never counts (rxe.py; default "
                     "rxe.FRAMELEN_SHORT's for the core revision)")

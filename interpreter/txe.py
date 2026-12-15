@@ -181,10 +181,12 @@ class StatusFifo:
     the depth entries unread lost (counted in lost). Neither the depth of
     the hardware's FIFO nor whether it counts entries or packages is known:
     a model of the open ucode's losses on the BCM4352, always a multiple of
-    16 statuses with the host's reads held (b43-next#18)."""
+    16 statuses with the host's reads held (b43-next#18). on_read is called
+    after each entry the host takes off."""
 
-    def __init__(self, regs):
+    def __init__(self, regs, on_read=None):
         self.regs = regs
+        self.on_read = on_read
         self.depth = None
         self.slots = {}
         self.rd = self.wr = 0       # entries read and written
@@ -197,6 +199,9 @@ class StatusFifo:
 
     def _key(self, i):
         return i if self.depth is None else i % self.depth
+
+    def full(self):
+        return self.depth is not None and len(self) == self.depth - 1
 
     def push(self, st):
         """An entry the ucode wrote; True if it overran the ring."""
@@ -221,6 +226,8 @@ class StatusFifo:
                 if self.depth is None:
                     del self.slots[self.rd]
                 self.rd += 1
+                if self.on_read:
+                    self.on_read()
         return word
 
 
@@ -503,6 +510,7 @@ BMC_UPDATE_BA = 0x0080          # BMCCmd_UpdateBA
 BMC_CONSUME = 0x0100            # BMCCmd_Consume
 BMC_AGGREGATE = 0x0200          # BMCCmd_Aggregate: the next frame handed over
 BMC_GO = 0x8000                 # with UpdateBA/Consume (no d11.h name)
+BMC_COMMANDS = BMC_GO | BMC_UPDATE_BA | BMC_CONSUME | BMC_AGGREGATE
 SPR_TXE40_CMD, SPR_TXE40_OFFSET, SPR_TXE40_COUNT, SPR_TXE40_SHM = 0x093, 0x094, 0x095, 0x097
 TXE40_GO, TXE40_FROM_OFFSET, TXE40_SENDING = 0x8000, 0x0080, 0x0400
 SPR_TXE40_DESCS = 0x0BC         # txe_status1; ucode42 sends only with it at 2 or more (0x0229)
@@ -563,7 +571,12 @@ class TxEngine40(TxEngine):
       ends at once with the words as written and 0 in SPR 0x225; what it
       computes is not known.
     - The response goes to the aggregation queue manager (aqm_update()), then
-      the ucode writes the TX status to SPR 0x08C/0x08D (close_entry())."""
+      the ucode writes the TX status to SPR 0x08C/0x08D (close_entry()).
+    - The BMCCmd commands with a bit in bmc_hold wait while the TX status
+      FIFO is full, their bits set, until a read frees an entry: a
+      hypothesis. 784.2 waits for Consume (bit 8) between package 1's slots
+      7..1 and its slot 0 (ucode42 0x0698, ucode40 0x06A5) and for
+      Aggregate (bit 9) before a send (0x12A2, 0x12DE)."""
 
     TXS_REGS = XMITSTAT40_REGS
 
@@ -579,6 +592,9 @@ class TxEngine40(TxEngine):
         self.frame_read = False     # a read of the frame being sent (TXE40_SENDING) issued, not yet sent
         self.tx_now = None          # the hand-over's COND_TX_NOW still pending, as queued in chip.pending
         self.withdrawn = False      # the handed-over frame's TX_NOW withdrawn by a TXE0_CTL bit 0 clear
+        self.txs.on_read = self.txs_read
+        self.bmc_hold = 0           # BMCCmd bits whose commands wait while self.txs is full
+        self.bmc_held = []          # those commands waiting
 
     def contend(self):
         """AIFS, then COND_TX_NOW for the frame handed over."""
@@ -616,24 +632,13 @@ class TxEngine40(TxEngine):
             return
         if n == SPR_TXE40_FIFO:
             self.cur = value & 0xF
-            if value & (BMC_UPDATE_BA | BMC_CONSUME):
-                self.aqm_update(self.cur, value & BMC_CONSUME)
-                spr[SPR_TXE40_FIFO] = value & ~(BMC_GO | BMC_UPDATE_BA | BMC_CONSUME)
-            elif value & BMC_GO:
-                # GO with no command: nothing to do, done at once; on the RT-AC56U's
-                # BCM4352 the open ucode's no-ACK path writes FIFO | GO, then waits
-                # for bit 15 to clear before Consume, and its unacknowledged frames
-                # get their TX status there
-                spr[SPR_TXE40_FIFO] = value & ~BMC_GO
-            if value & BMC_AGGREGATE:
-                spr[SPR_TXE40_FIFO] = spr.get(SPR_TXE40_FIFO, value) & ~BMC_AGGREGATE
-                n = self.aggregate(self.cur)
-                self.publish()
-                self.log.append((c.clock, f"FIFO {self.cur} frame handed over, {n} MPDU(s)"))
-                aux = spr.get(SPR_TXE0_AUX, 0)
-                if c.tx and c.mhz and spr.get(SPR_TXE0_CTL, 0) & 1 \
-                        and aux & TXE40_AUX_MODE != TXE40_AUX_BLOCK:
-                    self.contend()
+            if value & self.bmc_hold and (self.bmc_held or self.txs.full()):
+                self.bmc_held.append(value)
+                self.log.append((c.clock, f"BMCCmd {value:#06x} held: TX status FIFO full"))
+            else:
+                self.bmc(value)
+            for held in self.bmc_held:
+                spr[SPR_TXE40_FIFO] = spr.get(SPR_TXE40_FIFO, 0) | held & BMC_COMMANDS
             return
         if n == SPR_TXE0_CTL:
             # bit 0 is the handed-over frame's contention: cleared before its
@@ -694,6 +699,42 @@ class TxEngine40(TxEngine):
         self.busy_until = c.clock + c.rxe._clock(1 + len(chunk) / COPY_BYTES_PER_US)
         self.log.append((c.clock, f"FIFO {self.cur} [{start}:+{count}] -> SHM {addr:#06x}, "
                                   f"command {value:#06x}"))
+
+    def bmc(self, value):
+        """A BMCCmd command: its bits read as clear once it is done."""
+        c = self.chip
+        spr = c.m.spr
+        fifo = value & 0xF
+        done = 0
+        if value & (BMC_UPDATE_BA | BMC_CONSUME):
+            self.aqm_update(fifo, value & BMC_CONSUME)
+            done |= BMC_GO | BMC_UPDATE_BA | BMC_CONSUME
+        elif value & BMC_GO:
+            # GO with no command: nothing to do, done at once; on the RT-AC56U's
+            # BCM4352 the open ucode's no-ACK path writes FIFO | GO, then waits
+            # for bit 15 to clear before Consume, and its unacknowledged frames
+            # get their TX status there
+            done |= BMC_GO
+        if value & BMC_AGGREGATE:
+            done |= BMC_AGGREGATE
+            n = self.aggregate(fifo)
+            self.publish()
+            self.log.append((c.clock, f"FIFO {fifo} frame handed over, {n} MPDU(s)"))
+            aux = spr.get(SPR_TXE0_AUX, 0)
+            if c.tx and c.mhz and spr.get(SPR_TXE0_CTL, 0) & 1 \
+                    and aux & TXE40_AUX_MODE != TXE40_AUX_BLOCK:
+                self.contend()
+        spr[SPR_TXE40_FIFO] = spr.get(SPR_TXE40_FIFO, value) & ~done
+
+    def txs_read(self):
+        """A read freed an entry: the BMCCmd commands held for one complete."""
+        if not self.bmc_held or self.txs.full():
+            return
+        held, self.bmc_held = self.bmc_held, []
+        for value in held:
+            self.log.append((self.chip.clock, f"BMCCmd {value:#06x} released"))
+            self.bmc(value)
+        self.chip.poke()
 
     def tick(self):
         """The copy's end also clears the go bit (15) of the read command in
