@@ -59,3 +59,18 @@ wlshim comes up on the core's default chanspec. With
 `chanspec=` parameter sets another before the up (the `chanspec` iovar, a
 20 MHz one tested), and `initramfs.py --chanspec CS`, pmap's `--chanspec
 CS`, pass it. The capture replayed stays mmio-cold-2g6.
+
+## WLAN1: 5 GHz
+
+The wl core attaches the BCM6755's WLAN1, devid 0x4492, for 5 GHz: with
+that devid in its sb/0/ the guest comes up on 36/20, the 2.4 GHz capture
+answering its reads. `rax50v2/wlan1.py OUT/RAX50v2.nvm BOARD_NVRAM NVM`
+makes the NVRAM: BOARD's sb/1/ keys as sb/0/ (an RT-AX56U's `nvram show`,
+say), devid 0x4492, the locale ALL; the RAX50v2's own sb/0/ keys stay, the
+attach failing without them. An OUT with that NVM as RAX50v2.nvm and the
+patched wlshim.ko then maps a 5 GHz channel's NVRAM:
+
+    pmap.py QEMU TRACES bcm63178-rev2/rax50v2/traces/mmio-cold-2g6/mmio-redacted.txt.gz \
+        --rax50v2 OUT5 --nvram OUT5/RAX50v2.nvm --chanspec 0xd064 --nvram-map --only '^nvram:sb/0/'
+
+Of the 5 GHz channels 36 to 165 at 20 MHz each comes up so.
