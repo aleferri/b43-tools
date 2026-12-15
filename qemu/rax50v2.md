@@ -51,3 +51,11 @@ DTB (`d11mac`); the M2M's (45) is not wired, the board having one.
         --rax50v2 OUT --nvram OUT/RAX50v2.nvm --nvram-map --only '^nvram:sb/0/'
 
 or `--sets FILE` for chosen values. The baselines repeat exactly (no noise).
+
+## Another chanspec
+
+wlshim comes up on the core's default chanspec. With
+`rax50v2/wlshim-chanspec.patch` applied to the RAX50v2 project's tree its
+`chanspec=` parameter sets another before the up (the `chanspec` iovar, a
+20 MHz one tested), and `initramfs.py --chanspec CS`, pmap's `--chanspec
+CS`, pass it. The capture replayed stays mmio-cold-2g6.

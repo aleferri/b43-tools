@@ -1,0 +1,25 @@
+--- a/wlshim/src/wlshim_run.c
++++ b/wlshim/src/wlshim_run.c
+@@ -73,6 +73,9 @@
+ static bool evlog = true;
+ module_param(evlog, bool, 0644);
+ MODULE_PARM_DESC(evlog, "log core events");
++static int chanspec;
++module_param(chanspec, int, 0444);
++MODULE_PARM_DESC(chanspec, "chanspec set before the first wlc_up (0: the core's default)");
+ 
+ static unsigned long wls_isr_count, wls_dpc_count;
+ 
+@@ -464,6 +467,12 @@
+ 		wls_info("no irq_sts= given: TX status will not be delivered (scan passively)\n");
+ 	}
+ 
++	if (chanspec) {
++		struct { char name[sizeof("chanspec")]; u32 v; } __packed iov = { "chanspec", chanspec };
++
++		err = wlc_ioctl(wl->wlc, 263 /* WLC_SET_VAR */, &iov, sizeof(iov), NULL);
++		wls_info("chanspec %#x: %d\n", chanspec, err);
++	}
+ 	spin_lock_bh(&wl->lock);
+ 	err = wlc_up(wl->wlc);
+ 	wl->isup = !err && wls_pub_up(wl);

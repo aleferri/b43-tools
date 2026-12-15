@@ -3,11 +3,12 @@
 DIR/init as /init, the modules DIR/modules lists (FILE PARAMS a line) as
 /lib/modules/FILE in that order, and DIR/RAX50v2.nvm as
 /lib/firmware/wlshim/RAX50v2.nvm, where wlshim's default nvram= finds it,
-with each KEY=VALUE given in place of KEY's value. Not compressed, and
-padded to a size that only DIR sets, so that every NVRAM gives the guest
-the same memory layout and the same DMA addresses.
+with each KEY=VALUE given in place of KEY's value. With --chanspec,
+wlshim.ko sets the chanspec before its up (wlshim-chanspec.patch). Not
+compressed, and padded to a size that only DIR sets, so that every NVRAM
+gives the guest the same memory layout and the same DMA addresses.
 
-usage: initramfs.py DIR OUT [KEY=VALUE]...
+usage: initramfs.py DIR OUT [--chanspec CS] [KEY=VALUE]...
 """
 import io
 import os
@@ -41,6 +42,9 @@ def nvram(data, changes):
 
 def main():
     d, out, *changes = sys.argv[1:]
+    chanspec = None
+    if changes[:1] == ["--chanspec"]:
+        chanspec, changes = changes[1], changes[2:]
     base = open(os.path.join(d, "RAX50v2.nvm"), "rb").read()
     with io.BytesIO() as f:
         for sub in ("dev", "proc", "sys", "lib", "lib/modules", "lib/firmware",
@@ -57,6 +61,8 @@ def main():
                 continue
             entry(f, "lib/modules/" + name, stat.S_IFREG | 0o644,
                   open(os.path.join(d, name), "rb").read())
+            if name == "wlshim.ko" and chanspec:
+                params = f"{params} chanspec={chanspec}".strip()
             lines.append(f"/lib/modules/{name} {params}".rstrip())
         entry(f, "modules", stat.S_IFREG | 0o644, ("\n".join(lines) + "\n").encode())
         entry(f, "TRAILER!!!", 0)

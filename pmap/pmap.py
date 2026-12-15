@@ -389,9 +389,11 @@ def fmt_change(c):
 
 
 def rax50v2_initrd(args, initrd, nvram=()):
-    """build.sh's initramfs with the nvram's key=value changed."""
+    """build.sh's initramfs with the nvram's key=value changed, on
+    --chanspec's chanspec."""
+    chanspec = ["--chanspec", args.chanspec] if args.chanspec else []
     subprocess.run([sys.executable, os.path.join(RAX50V2, "initramfs.py"),
-                    args.rax50v2, initrd, *nvram], check=True)
+                    args.rax50v2, initrd, *chanspec, *nvram], check=True)
 
 
 def northstar_zimage(args, d, zimage, nvram=()):
@@ -862,6 +864,9 @@ def main():
     ap.add_argument("--rax50v2", metavar="DIR",
                     help="the guest is wlshim's wl on the bcm63178 board, "
                     "qemu/rax50v2/build.sh's DIR; QEMU a qemu-system-arm")
+    ap.add_argument("--chanspec", metavar="CS",
+                    help="with --rax50v2, the chanspec wlshim sets before its up "
+                    "(qemu/rax50v2/wlshim-chanspec.patch), e.g. 0xd024")
     ap.add_argument("--nvram", metavar="FILE",
                     help="with --northstar or --rax50v2, the guest's nvram: key=value "
                     "lines or NUL-terminated entries")
@@ -890,6 +895,8 @@ def main():
                       args.kernel or args.initrd or args.bios):
         ap.error("--northstar and --rax50v2 boot init.c: no --scan, --wait, --kvm, "
                  "--kernel, --initrd or --bios")
+    if args.chanspec and not args.rax50v2:
+        ap.error("--chanspec goes with --rax50v2")
     if args.d11_offset is None:
         args.d11_offset = 0x1000 if args.rax50v2 else 0
     if args.nvram_map and not args.nvram:
