@@ -99,7 +99,7 @@ diff -ruN a/hw/mips/meson.build b/hw/mips/meson.build
 diff -ruN a/hw/misc/Kconfig b/hw/misc/Kconfig
 --- a/hw/misc/Kconfig
 +++ b/hw/misc/Kconfig
-@@ -201,3 +201,12 @@
+@@ -201,3 +201,16 @@
      bool
  
  source macio/Kconfig
@@ -112,14 +112,19 @@ diff -ruN a/hw/misc/Kconfig b/hw/misc/Kconfig
 +    default y if TEST_DEVICES
 +    depends on PCI
 +    select BCM_BOARD_LINK
++
++config BCM_SOC_BOARD
++    bool
++    select BCM_BOARD_LINK
 diff -ruN a/hw/misc/meson.build b/hw/misc/meson.build
 --- a/hw/misc/meson.build
 +++ b/hw/misc/meson.build
-@@ -1,5 +1,7 @@
+@@ -1,5 +1,8 @@
  system_ss.add(when: 'CONFIG_APPLESMC', if_true: files('applesmc.c'))
  system_ss.add(when: 'CONFIG_EDU', if_true: files('edu.c'))
 +system_ss.add(when: 'CONFIG_BCM_BOARD_LINK', if_true: files('bcm_board_link.c'))
 +system_ss.add(when: 'CONFIG_BCM_BOARD', if_true: files('bcm_board.c'))
++system_ss.add(when: 'CONFIG_BCM_SOC_BOARD', if_true: files('bcm_soc_board.c'))
  system_ss.add(when: 'CONFIG_FW_CFG_DMA', if_true: files('vmcoreinfo.c'))
  system_ss.add(when: 'CONFIG_ISA_DEBUG', if_true: files('debugexit.c'))
  system_ss.add(when: 'CONFIG_ISA_TESTDEV', if_true: files('pc-testdev.c'))
