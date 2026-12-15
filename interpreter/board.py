@@ -20,6 +20,7 @@ BAR0 of a 16 KiB host interface, pcicfg.h's PCI_16KB0_*:
   0x2000-0x2FFF  the host core, PCI or PCIe
   0x3000-0x3FFF  ChipCommon, at the backplane's first core
 The vendor configuration registers (0x40-0xFF) read back what was written.
+A dongle's BAR2 is a window on the backplane at PCI_BAR1_WIN (config 0x84).
 
 A core is a model of its registers at a backplane address: mmio_read(off,
 bits) and mmio_write(off, val, bits) with core-relative offsets, and
@@ -28,7 +29,10 @@ irq(), set_host(host) to master the bus (host.read(addr, n), host.write(addr,
 data)) and observed(off, bits, val), a value the tap changed. A read no core
 models goes to the fallback by BAR0 offset, which sees every write, and is
 counted by backplane address: what of the board something else than a model
-still answers. While the host core's address is not known, its region counts
+still answers. A region is a model of a range larger than a core's, a
+memory: (base, size, model), offsets from its base. Through BAR2 a read no
+model answers goes to the fallback by backplane address, if it has
+backplane_read(addr, bits) (and backplane_write), else reads 0. While the host core's address is not known, its region counts
 as "host". A model may take the fallback's value of the read being answered
 with source(): None where the fallback has none.
 
@@ -36,14 +40,16 @@ A tap sees every access after it is answered: tap.read(off, bits, val)
 returns the value the host gets; where it changed it, the core that
 answered then observes it with hold, as what the register holds from then
 on, and else forgets it; tap.write(off, val, bits), tap.event(text), what the
-cores report, and if it has them tap.config_write(off, val, bits) and
-tap.advance(us).
+cores report, and if it has them tap.config_write(off, val, bits),
+tap.advance(us), tap.bar2_read(off, bits, val) and tap.bar2_write(off, val,
+bits).
 """
 
 import collections
 
 CC_BASE = 0x18000000
 BAR0_WIN, BAR0_WIN2 = 0x80, 0xAC
+BAR1_WIN = 0x84
 PCIE2_BAR0_WIN2 = 0x70
 
 
@@ -53,6 +59,7 @@ class Board:
         self.host_core = host_core
         self.win2_reg = PCIE2_BAR0_WIN2 if pcie_gen == 2 else BAR0_WIN2
         self.cores = cores or {}
+        self.regions = []
         self.config = bytearray(0x100)
         self.unmodelled = collections.Counter()
         self.tap = None
@@ -77,6 +84,9 @@ class Board:
     def core(self, addr):
         if addr is None:
             return None, None
+        for base, size, model in self.regions:
+            if base <= addr < base + size:
+                return model, addr - base
         base = addr & ~0xFFF
         return self.cores.get(base), addr - base
 
@@ -110,6 +120,33 @@ class Board:
         if core is not None:
             core.mmio_write(rel, val, bits)
         self.fallback.write(off, val, bits)
+
+    def backplane_read(self, addr, bits):
+        """A read at a backplane address, as the chip's own masters make it."""
+        core, rel = self.core(addr)
+        if core is not None and (not hasattr(core, "models") or core.models(rel, bits)):
+            return core.mmio_read(rel, bits)
+        self.unmodelled[addr] += 1
+        return (self.fallback.backplane_read(addr, bits)
+                if hasattr(self.fallback, "backplane_read") else 0)
+
+    def backplane_write(self, addr, val, bits):
+        core, rel = self.core(addr)
+        if core is not None:
+            core.mmio_write(rel, val, bits)
+        elif hasattr(self.fallback, "backplane_write"):
+            self.fallback.backplane_write(addr, val, bits)
+
+    def bar2_read(self, off, bits):
+        val = self.backplane_read(self.config_word(BAR1_WIN) + off, bits)
+        if self.tap is not None and hasattr(self.tap, "bar2_read"):
+            self.tap.bar2_read(off, bits, val)
+        return val
+
+    def bar2_write(self, off, val, bits):
+        if self.tap is not None and hasattr(self.tap, "bar2_write"):
+            self.tap.bar2_write(off, val, bits)
+        self.backplane_write(self.config_word(BAR1_WIN) + off, val, bits)
 
     def event(self, text):
         if self.tap is not None:

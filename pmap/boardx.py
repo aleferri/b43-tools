@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """b43-tools' boardd.py with an access log and reads overridden.
 
-    boardx.py --socket S --trace MMIOTRACE --log FILE [--report FILE]
-              [--set INPUT=VAL[@READS] ...] [boardd.py's board options]
+    boardx.py --socket S (--trace MMIOTRACE | --dump BPDUMP [--rom FILE])
+              --log FILE [--report FILE] [--set INPUT=VAL[@READS] ...]
+              [boardd.py's board options]
 
 The log has a line per access, R or W, its bits, BAR0 offset and value, in
-hex, and what the board's cores report: a descriptor the DMA takes or is
+hex (b and B for BAR2's, P for the configuration space's writes, T for the
+time that passes), and what the board's cores report: a descriptor the DMA takes or is
 given (DMA tx|rx FIFO INDEX CTRL1 CTRL2 BYTES), a frame handed to the PHY
 (AIR FIFO BYTES).
 
@@ -28,6 +30,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))), "interpreter"))
 
 import boardd
+import bpdump
 import replay
 
 # The SROM's words by its revision
@@ -84,7 +87,7 @@ class Logged:
     def srom_crc_sets(self, sets):
         """(input key, value) of the SROM's last word with the CRC its words
         have once sets change their first read, None if they change none."""
-        found = find_srom(self.rp.queues)
+        found = find_srom(self.rp.queues) if hasattr(self.rp, "queues") else None
         if not found:
             return None
         base, words = found
@@ -113,6 +116,12 @@ class Logged:
 
     def write(self, off, val, bits):
         self.log.write(f"W{bits} {off:04x} {val:x}\n")
+
+    def bar2_read(self, off, bits, val):
+        self.log.write(f"b{bits} {off:06x} {val:x}\n")
+
+    def bar2_write(self, off, val, bits):
+        self.log.write(f"B{bits} {off:06x} {val:x}\n")
 
     def event(self, text):
         self.log.write(text + "\n")
@@ -144,7 +153,9 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--socket", required=True)
-    ap.add_argument("--trace", required=True)
+    src = ap.add_mutually_exclusive_group(required=True)
+    src.add_argument("--trace")
+    src.add_argument("--dump", help="an efw-bpdump dump of the board's chip")
     ap.add_argument("--log", required=True)
     ap.add_argument("--report")
     ap.add_argument("--set", action="append", default=[], type=parse_set)
@@ -157,7 +168,10 @@ def main():
         ap.error("--d11 needs --corerev")
 
     log = open(args.log, "w", buffering=1 << 20)
-    rp = replay.Replay(replay.mmiotrace(args.trace, args.bar_size), base=args.d11_offset)
+    if args.dump:
+        rp = bpdump.Dump(args.dump)
+    else:
+        rp = replay.Replay(replay.mmiotrace(args.trace, args.bar_size), base=args.d11_offset)
     b = boardd.make_board(args, rp)
     b.hold = args.hold
     b.tap = Logged(rp, log, args.set)

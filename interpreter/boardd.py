@@ -12,12 +12,15 @@
 #   GNU General Public License for more details.
 """Serve a board (board.py) to QEMU's bcm-board device over a UNIX socket.
 
-The device forwards BAR0, the vendor part of the configuration space and the
-passing of time; one request per line, one reply per request, numbers in
-hex, every reply with the level of the board's interrupt line:
+The device forwards BAR0, a dongle's BAR2, the vendor part of the
+configuration space and the passing of time; one request per line, one reply
+per request, numbers in hex, every reply with the level of the board's
+interrupt line:
 
     W <off> <val> <bits>    BAR0 write              -> K <irq>
     R <off> <bits>          BAR0 read               -> V <val> <irq>
+    B <off> <val> <bits>    BAR2 write              -> K <irq>
+    b <off> <bits>          BAR2 read               -> V <val> <irq>
     P <off> <val> <bits>    configuration write     -> K <irq>
     p <off> <bits>          configuration read      -> V <val> <irq>
     T <us>                  time passes             -> K <irq>
@@ -29,21 +32,24 @@ which the device answers at once, bytes as two hex digits each:
     M <addr> <len>          read guest memory       -> D <bytes>
     S <addr> <bytes>        write guest memory      -> A
 
-The reads are a capture's, replayed (replay.py), but those of the cores the
-options model: with --d11 the D11 core at that backplane address, the
-virtual chip (vchip.py) of core revision --corerev with its DMA engines,
+The reads are a capture's, replayed (replay.py), or with --dump an
+efw-bpdump dump's (bpdump.py), which also gives the configuration space's
+vendor part, but those of the cores the options model: with --d11 the D11
+core at that backplane address, the virtual chip (vchip.py) of core revision --corerev with its DMA engines,
 PHY_VER and MACCONTROL as the capture first reads them; its PHY and radio
 (devices.py) answer from the capture where it shows the hardware changing
 what was written, and what they do not model. --host-core is the backplane address of the host core behind
 BAR0 0x2000. With --chip the board has that chip's backplane (backplane.py):
-its EROM, ChipCommon and PMU, wrappers and PCIe core, the chip's host core,
-PCIe generation and D11 where the options give none, and the PHY and radio
-registers the chip gives (backplane.CHIPS). With --station a station
+its EROM, ChipCommon and PMU, wrappers and PCIe core, its memories (--rom:
+the ROM's contents), the chip's host core, PCIe generation and D11 where the
+options give none and the chip has one, and the PHY and radio registers the
+chip gives (backplane.CHIPS). With --station a station
 (station.py) joins the driver's AP on the virtual chip and uploads to it;
 with --ap an AP (accesspoint.py) answers the driver's station. With
 --ssb-ids an SSB chip's cores identify themselves and reset (ssbagent.py).
 
-    boardd.py --socket PATH --trace MMIOTRACE [--chip NAME] [--host-core ADDR]
+    boardd.py --socket PATH (--trace MMIOTRACE | --dump BPDUMP [--rom FILE])
+              [--chip NAME] [--host-core ADDR]
               [--bar-size N] [--pcie-gen 1|2] [--d11 ADDR --corerev N]
               [--station MARK [--station-mcs N --station-bw 20|40 ...]]
               [--ap [--ap-ssid SSID --ap-wmm [TXOPS] --ap-brcm FLAGS ...]]
@@ -58,6 +64,7 @@ import sys
 import accesspoint
 import backplane
 import board
+import bpdump
 import core
 import devices
 import replay
@@ -118,13 +125,18 @@ def make_board(args, fallback):
         phy_regs = chip.get("phy")
         if args.host_core is None:
             args.host_core = chip["host"]
-        if args.d11 is None:
+        if args.d11 is None and "d11" in chip:
             args.d11, args.corerev = chip["d11"]
         if args.pcie_gen is None:
             args.pcie_gen = chip.get("pcie_gen", 1)
     b = board.Board(fallback, args.host_core, args.pcie_gen or 1)
+    if hasattr(fallback, "locate"):
+        fallback.locate = b.backplane
+        b.config[0x40:0x100] = fallback.config[0x40:0x100]
     if args.chip is not None:
         b.cores.update(backplane.cores(args.chip))
+        rom = open(args.rom, "rb").read() if args.rom else b""
+        b.regions = backplane.memories(args.chip, rom)
     if args.d11 is None:
         return b
     phy_ver = first_read(fallback, PHY_VER, 16)
@@ -171,6 +183,7 @@ def make_board(args, fallback):
 def add_options(ap):
     ap.add_argument("--chip", choices=sorted(backplane.CHIPS),
                     help="model the chip's backplane")
+    ap.add_argument("--rom", help="with --chip: the contents of the chip's ROM")
     ap.add_argument("--host-core", type=lambda x: int(x, 0))
     ap.add_argument("--bar-size", type=lambda x: int(x, 0), default=0x4000)
     ap.add_argument("--d11-offset", type=lambda x: int(x, 0), default=0, metavar="OFF",
@@ -237,6 +250,10 @@ def serve(b, rx, tx):
             val = b.mmio_read(*args)
         elif op == "W":
             b.mmio_write(*args)
+        elif op == "b":
+            val = b.bar2_read(*args)
+        elif op == "B":
+            b.bar2_write(*args)
         elif op == "p":
             val = b.config_read(*args)
         elif op == "P":
@@ -246,7 +263,7 @@ def serve(b, rx, tx):
         elif op != "Q":
             raise SystemExit(f"boardd: bad request {line!r}")
         irq = int(b.irq())
-        tx.write(f"V {val:x} {irq:x}\n" if op in "Rp" else f"K {irq:x}\n")
+        tx.write(f"V {val:x} {irq:x}\n" if op in "Rpb" else f"K {irq:x}\n")
         tx.flush()
         if op == "Q":
             return
@@ -256,15 +273,20 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--socket", required=True)
-    ap.add_argument("--trace", required=True, help="the board's mmiotrace")
+    src = ap.add_mutually_exclusive_group(required=True)
+    src.add_argument("--trace", help="the board's mmiotrace")
+    src.add_argument("--dump", help="an efw-bpdump dump of the board's chip")
     add_options(ap)
     ap.add_argument("--report")
     args = ap.parse_args()
     if args.d11 is not None and args.corerev is None:
         ap.error("--d11 needs --corerev")
 
-    fallback = replay.Replay(replay.mmiotrace(args.trace, args.bar_size),
-                             base=args.d11_offset)
+    if args.dump:
+        fallback = bpdump.Dump(args.dump)
+    else:
+        fallback = replay.Replay(replay.mmiotrace(args.trace, args.bar_size),
+                                 base=args.d11_offset)
     b = make_board(args, fallback)
 
     if os.path.exists(args.socket):

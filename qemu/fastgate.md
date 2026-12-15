@@ -91,8 +91,30 @@ FASTGATE is the FASTGate's WLAN tree (`lib/modules`, `etc/wlan`). The
 console reaches the shell after `dhd` gives up: four tries, `No Broadcom
 PCI device enumerated!`.
 
+## The 4366c0
+
+`interpreter/backplane.py`'s `43664` is the FASTGate's chip as trace-tools'
+`efw-bpdump -u` read it after dhd let it go (b43-next-traces,
+`bcm43664-rev4/askey-rtv1907/bpdump`): its EROM word for word, ChipCommon,
+the PMU as a core of its own with its tables, SYSMEM's banks, its ROM and
+RAM behind BAR2. The dump answers the registers no model does (`--dump`,
+bpdump.py), `--rom` gives the ROM's contents:
+
+    pmap/boardx.py --socket board.sock --chip 43664 --dump after-dhd.txt \
+        --rom rom.bin --log acc.log --report report.txt &
+    QEMU=... fastgate/run.sh uImage initramfs.gz nand.bin RUN \
+        -device bcm-board,bus=pcie0,socket=board.sock,device-id=0x4365,\
+    subsys-vendor=0x14e4,subsys-id=0x4365,revision=4,bar-size=0x8000,\
+    bar2-size=0x800000
+
+dhd finds the chip on PCIe 0, scans the EROM, reads ChipCommon's and the
+PMU's capabilities, resets SYSMEM and sizes its RAM from banks 2 to 14
+(1.75 MiB at 0x200000), then stops in `dhd_prot_attach`:
+`dhd_runner_attach failure`. This dhd offloads to the Runner and gets its
+CPU port and helper object from `rdpa.ko`, which needs the Runner. It
+tries again 20 times.
+
 ## Not there
 
-- The 4366c0: `bcm-board` forwards BAR0 only, a dongle has its TCM
-  behind BAR2, and the chip's EROM and core revisions are not known.
-- CPU1, the NAND and HS SPI controllers, the Runner, the switch, DSL, USB.
+- The Runner, and with it `rdpa.ko`: dhd goes no further than its attach.
+- CPU1, the NAND and HS SPI controllers, the switch, DSL, USB.

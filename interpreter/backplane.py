@@ -20,7 +20,10 @@ CHIPS describes a chip: its EROM components, ChipCommon's identification
 and capabilities, and the values the registers hold before the driver
 writes them. The EROM is generated from the components in aidmp.h's
 layout: CIA, CIB, a master port descriptor per master port, the address
-descriptors of each slave port, then the master and slave wrappers.
+descriptors of each slave port, then the master and slave wrappers; or,
+for a chip whose EROM was read (erom_words), it is that reading and the
+components are its own (components_of). A chip's memories (SYSMEM's ROM
+and RAM, behind a dongle's BAR2) are memories().
 """
 
 ER_VALID, ER_CI, ER_MP, ER_ADD, ER_END = 1, 0, 2, 4, 0xE
@@ -79,6 +82,47 @@ def asd(sp, st, addr, size):
     return words
 
 
+def components_of(words):
+    """The components of an EROM as read: master port IDs, slave ports and
+    wrappers, as far as the board needs them; erom() of them need not give
+    the words back (a component's second master port, a slave wrapper the
+    CIB counts and no descriptor gives)."""
+    out, i = [], 0
+    while words[i] & 7 == ER_CI | ER_VALID:
+        cia, cib = words[i], words[i + 1]
+        i += 2
+        masters, slaves, mwraps, swraps = [], {}, [], []
+        for _ in range(cib >> 4 & 0x1F):
+            masters.append(words[i] >> 8 & 0xFF)
+            i += 1
+        while words[i] & 7 == ER_ADD | ER_VALID:
+            ad = words[i]
+            i += 1
+            addr = ad & 0xFFFFF000
+            if ad & AD_AG32:
+                addr |= words[i] << 32
+                i += 1
+            if ad & AD_SZ_SZD == AD_SZ_SZD:
+                size = words[i] & 0xFFFFF000
+                i += 1
+                if words[i - 1] & SD_SG32:
+                    size |= words[i] << 32
+                    i += 1
+            else:
+                size = CORE_SIZE << (ad >> 4 & 3)
+            st = ad & 0xC0
+            if st == AD_ST_MWRAP:
+                mwraps.append(addr)
+            elif st == AD_ST_SWRAP:
+                swraps.append(addr)
+            else:
+                slaves.setdefault(ad >> 8 & 0xF, []).append((addr, size, st == AD_ST_BRIDGE))
+        out.append(Component(cia >> 20, cia >> 8 & 0xFFF, cib >> 24,
+                             [slaves[sp] for sp in sorted(slaves)], tuple(masters),
+                             tuple(mwraps), tuple(swraps)))
+    return out
+
+
 def erom(components):
     words = []
     for c in components:
@@ -125,6 +169,45 @@ class Registers:
         self.regs[off] = val
 
 
+class Memory:
+    """A memory behind the backplane, from its first bytes: words read
+    little-endian; a ROM's ignores writes."""
+
+    def __init__(self, size, data=b"", writable=True):
+        self.mem = bytearray(size)
+        self.mem[:len(data)] = data[:size]
+        self.writable = writable
+
+    def mmio_read(self, off, bits):
+        return int.from_bytes(self.mem[off:off + bits // 8], "little")
+
+    def mmio_write(self, off, val, bits):
+        if self.writable:
+            self.mem[off:off + bits // 8] = val.to_bytes(bits // 8, "little")
+
+
+class Sysmem(Registers):
+    """SYSMEM's registers: bankidx selects the bank whose bankinfo reads,
+    from the chip's table (sysmem_banks); a bank it does not give, and the
+    rest, are the capture's."""
+    BANKIDX, BANKINFO = 0x10, 0x40
+    MODELLED = frozenset((BANKIDX,))
+
+    def __init__(self, banks):
+        super().__init__()
+        self.banks = banks
+
+    def models(self, off, bits):
+        if off == self.BANKINFO:
+            return self.regs.get(self.BANKIDX, 0) in self.banks
+        return off in self.MODELLED
+
+    def read(self, off):
+        if off == self.BANKINFO:
+            return self.banks[self.regs.get(self.BANKIDX, 0)]
+        return super().read(off)
+
+
 class Rom(Registers):
     def __init__(self, words):
         super().__init__({4 * i: w for i, w in enumerate(words)})
@@ -155,37 +238,32 @@ class Wrapper(Registers):
             super().write(off, val)
 
 
-class ChipCommon(Registers):
-    """Identification and the EROM's address, which a driver reads before
-    a capture of it can start, the chip status where the chip gives it (a
-    capture reads 0x2C under the EROM's window too), the core clock status,
-    the OTP's ready bit where the chip names the PMU resource that powers
-    the OTP, and the PMU: the clocks and the resources are there as soon as
-    they are asked for, the PMU timer counts the ILP clock, the PMU's
-    control registers behind their address/data pairs read back what was
-    written, the PLL's from the chip's values where it gives them. The rest
-    is the capture's."""
+class Pmu(Registers):
+    """The PMU, in ChipCommon or, on the chips whose capabilities_ext say
+    AOB, a core of its own: the clocks and the resources are there as soon
+    as they are asked for, the PMU timer counts the ILP clock, the control
+    registers behind their address/data pairs read back what was written,
+    from the chip's values where it gives them (pllctl, chipctl, regctl);
+    where it gives the resource table (resdep, resupdn), res_table_sel
+    selects in it too. The rest is the capture's."""
     INDIRECT = {0x654: 0x650, 0x65C: 0x658, 0x664: 0x660}
-    READONLY = frozenset((0x000, 0x004, 0x0AC, 0x0FC, 0x604, 0x608, 0x60C, 0x614))
+    READONLY = frozenset((0x604, 0x608, 0x60C, 0x614))
+    MODELLED = frozenset((0x604, 0x608, 0x60C, 0x614, 0x618, 0x61C, 0x650,
+                          0x658, 0x660))
 
-    MODELLED = frozenset((0x000, 0x004, 0x0AC, 0x0FC, 0x1E0, 0x604, 0x608,
-                          0x60C, 0x614, 0x618, 0x61C, 0x650, 0x658, 0x660))
-
-    def __init__(self, chip):
-        super().__init__({0x000: chip["chipid"], 0x004: chip["caps"],
-                          0x0AC: chip.get("caps_ext", 0), 0x0FC: chip["erom"],
-                          0x604: chip["pmucaps"]})
+    def __init__(self, chip, init=None):
+        super().__init__(init)
+        self.regs[0x604] = chip["pmucaps"]
+        self.regs.update(chip.get("pmu_regs", {}))
+        if "resdep" in chip:
+            self.INDIRECT = {**self.INDIRECT, 0x624: 0x620, 0x628: 0x620}
+            self.MODELLED = self.MODELLED | {0x620}
         self.indirect = {data: {} for data in self.INDIRECT}
-        self.indirect[0x664].update(chip.get("pllctl", {}))
+        for data, key in ((0x664, "pllctl"), (0x654, "chipctl"), (0x65C, "regctl"),
+                          (0x624, "resdep"), (0x628, "resupdn")):
+            if data in self.indirect:
+                self.indirect[data].update(chip.get(key, {}))
         self.us = 0.0
-        if "chipst" in chip:
-            self.regs[0x02C] = chip["chipst"]
-            self.MODELLED = self.MODELLED | {0x02C}
-            self.READONLY = self.READONLY | {0x02C}
-        self.otp_res = chip.get("otp_res")
-        if self.otp_res is not None:
-            self.MODELLED = self.MODELLED | {0x010}
-            self.READONLY = self.READONLY | {0x010}
 
     def models(self, off, bits):
         if off in self.INDIRECT:
@@ -200,14 +278,10 @@ class ChipCommon(Registers):
         self.us += us
 
     def read(self, off):
-        if off == 0x1E0:
-            return self.regs.get(off, 0) | CCS_ALPAVAIL | CCS_HTAVAIL
         if off == 0x608:
             return PST_HTAVAIL | PST_ALPAVAIL
         if off == 0x60C:
             return self.regs.get(0x618, 0) | self.regs.get(0x61C, 0)
-        if off == 0x010:
-            return OTPS_READY if self.read(0x60C) & 1 << self.otp_res else 0
         if off == 0x614:
             return int(self.us * ILP_HZ / 1e6) & 0xFFFFFFFF
         if off in self.INDIRECT:
@@ -221,6 +295,35 @@ class ChipCommon(Registers):
             self.indirect[off][self.regs.get(self.INDIRECT[off], 0)] = val
             return
         super().write(off, val)
+
+
+class ChipCommon(Pmu):
+    """Identification and the EROM's address, which a driver reads before
+    a capture of it can start, the chip status where the chip gives it (a
+    capture reads 0x2C under the EROM's window too), the core clock status,
+    the OTP's ready bit where the chip names the PMU resource that powers
+    the OTP, and the PMU (Pmu). The rest is the capture's."""
+    READONLY = Pmu.READONLY | {0x000, 0x004, 0x0AC, 0x0FC}
+    MODELLED = Pmu.MODELLED | {0x000, 0x004, 0x0AC, 0x0FC, 0x1E0}
+
+    def __init__(self, chip):
+        super().__init__(chip, {0x000: chip["chipid"], 0x004: chip["caps"],
+                                0x0AC: chip.get("caps_ext", 0), 0x0FC: chip["erom"]})
+        if "chipst" in chip:
+            self.regs[0x02C] = chip["chipst"]
+            self.MODELLED = self.MODELLED | {0x02C}
+            self.READONLY = self.READONLY | {0x02C}
+        self.otp_res = chip.get("otp_res")
+        if self.otp_res is not None:
+            self.MODELLED = self.MODELLED | {0x010}
+            self.READONLY = self.READONLY | {0x010}
+
+    def read(self, off):
+        if off == 0x1E0:
+            return self.regs.get(off, 0) | CCS_ALPAVAIL | CCS_HTAVAIL
+        if off == 0x010:
+            return OTPS_READY if self.read(0x60C) & 1 << self.otp_res else 0
+        return super().read(off)
 
 
 class ClockControl:
@@ -477,6 +580,69 @@ CHIPS["4360"] = {
 }
 
 
+EROM_43664 = [
+    0x4BF80001, 0x3A004211, 0x00000003, 0x18000005, 0x181000C5, 0x4BF81201,
+    0x41008221, 0x00000103, 0x00000213, 0x18001005, 0x181010C5, 0x181021C5,
+    0x4BF84901, 0x03080401, 0x18002005, 0x00000135, 0x000C8000, 0x00200135,
+    0x00400000, 0x18106185, 0x4BF83C01, 0x16084411, 0x00000303, 0x18003005,
+    0x20000135, 0x08000000, 0x0000013D, 0x80000000, 0x00000008, 0x80000000,
+    0x181030C5, 0x18105185, 0x4BF84701, 0x02004411, 0x00000403, 0x18004005,
+    0x18060035, 0x00012000, 0x18310135, 0x00008000, 0x181040C5, 0x4BF82701,
+    0x1F000201, 0x18005005, 0x4BF84001, 0x07000201, 0x18006015, 0x4BF83B01,
+    0x21080201, 0x18400035, 0x00060000, 0x18107085, 0x43B13501, 0x00080201,
+    0x18000075, 0x00008000, 0x18060075, 0x00012000, 0x18108085, 0x43B36701,
+    0x00000201, 0x18109005, 0x43B36601, 0x00000201, 0x1810A005, 0x43B30101,
+    0x00000201, 0x18200035, 0x00100000, 0x43B42001, 0x00000201, 0x18300035,
+    0x00010000, 0x43BFFF01, 0x00080201, 0x000C8035, 0x00138000, 0x00600035,
+    0x17A00000, 0x18008035, 0x00058000, 0x18072035, 0x0008E000, 0x1810C035,
+    0x000F4000, 0x18318035, 0x000E8000, 0x18460035, 0x07BA0000, 0x28000035,
+    0xD8000008, 0x7FFFFFFF, 0x1810B085, 0x0000000F,
+]
+
+# BCM43664 (4366c0) of chip revision 4, the Fastweb FASTGate's (Askey
+# RTV1907): read with trace-tools' efw-bpdump after dhd let it go
+# (b43-next-traces, bcm43664-rev4/askey-rtv1907/bpdump). The EROM is that
+# reading, word for word, to its end after the ARM's empty space and that
+# space's wrapper. ChipCommon's
+# identification, capabilities, capabilities_ext (AOB: the PMU is a core of
+# its own) and chip status, the PMU's capabilities, resource masks and
+# tables are the reading's, D11 is not modelled: a dongle's host does not
+# reach it. SYSMEM: its banks' info, a ROM at 0 and the RAM at 0x200000,
+# behind BAR2 through the BAR1 window (configuration 0x84).
+CHIPS["43664"] = {
+    "chipid": 0x1004AA90,
+    "caps": 0x58400009,
+    "caps_ext": 0x46,
+    "chipst": 0x4A,
+    "pmucaps": 0x285C4E1F,
+    "pmu_regs": {0x618: 0x1BF, 0x61C: 0x3FBF},
+    "pllctl": {0x0: 0x53600000, 0x1: 0, 0x2: 0x181, 0x3: 0x13333, 0x4: 0x080A0306,
+               0x5: 0x4, 0x6: 0x04500000, 0x7: 0x53600000, 0x8: 0, 0x9: 0x281,
+               0xA: 0, 0xB: 0x2, 0xC: 0, 0xD: 0x04400000},
+    "chipctl": {0x0: 0x93F, 0x1: 0x10000000, 0x2: 0x00100000, 0x3: 0x10210842,
+                0x4: 0x06000013},
+    "regctl": {0x0: 0x80008000},
+    "resdep": {0x0: 0x0, 0x1: 0x1, 0x2: 0x3, 0x3: 0x1, 0x4: 0xF, 0x5: 0x7,
+               0x6: 0x27, 0x7: 0x27, 0x8: 0xBF, 0x9: 0x1, 0xA: 0x207, 0xB: 0x7,
+               0xC: 0x807, 0xD: 0x1FBF},
+    "resupdn": {**{r: 0x20002 for r in range(14)}, 0x1: 0xA0002, 0x2: 0x210002,
+                0xB: 0x30002},
+    "erom": 0x1810A000,
+    "erom_words": EROM_43664,
+    "host": 0x18003000,
+    "pcie_gen": 2,
+    "pmu": 0x18005000,
+    "sysmem": 0x18002000,
+    "sysmem_banks": {0x0: 0x0F0003CF, 0x1: 0x0F000393,
+                     **{b: 0x0F00061F for b in range(0x2, 0x9)},
+                     **{b: 0x0F00060F for b in range(0x9, 0xD)},
+                     0xD: 0x0F00061F, 0xE: 0x0F00060F},
+    "iostatus": {0x18101000: 0x1008},
+    "memories": [(0x0, 0xC8000, False), (0x200000, 0x400000, True)],
+    "components": components_of(EROM_43664),
+}
+
+
 def wrapper(name, base):
     """The wrapper of the chip's core at base."""
     for c in CHIPS[name]["components"]:
@@ -490,11 +656,22 @@ def cores(name):
     the PCIe core's ports and every wrapper, with the Broadcom cores'
     interrupt line their index."""
     chip = CHIPS[name]
-    out = {chip["erom"]: Rom(erom(chip["components"]))}
+    out = {chip["erom"]: Rom(chip.get("erom_words") or erom(chip["components"]))}
     out[0x18000000] = ChipCommon(chip)
+    if "pmu" in chip:
+        out[chip["pmu"]] = Pmu(chip)
+    if "sysmem" in chip:
+        out[chip["sysmem"]] = Sysmem(chip["sysmem_banks"])
     out[chip["host"]] = PCIe2Core() if chip.get("pcie_gen") == 2 else PCIeCore()
     for idx, c in enumerate(chip["components"]):
         for addr in (*c.mwraps, *c.swraps):
             out[addr] = Wrapper(idx if c.mfg == MFG_BRCM else 0,
                                 chip.get("iostatus", {}).get(addr))
     return out
+
+
+def memories(name, rom=b""):
+    """The chip's memories as (base, size, Memory), the ROM's first bytes
+    rom."""
+    return [(base, size, Memory(size, b"" if writable else rom, writable))
+            for base, size, writable in CHIPS[name].get("memories", ())]
