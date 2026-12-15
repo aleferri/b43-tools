@@ -40,6 +40,10 @@ of its own.
 With --northstar OUT the guest is DD-WRT's wl on the bcm4708 board
 (qemu/northstar.md): build.sh's OUT with the nvram --nvram FILE names,
 compressed once per nvram (zimage.sh); QEMU is then a qemu-system-arm.
+With --rax50v2 DIR the guest is wlshim's wl on the bcm63178 board
+(qemu/rax50v2.md), qemu/rax50v2/build.sh's DIR: its initramfs carries
+--nvram FILE, the stock RAX50v2.nvm, built once per nvram (initramfs.py);
+QEMU is a qemu-system-arm, the D11 core at 0x1000.
 --nvram-map maps the nvram's numbers instead of the board's reads:
 nvram:KEY, or nvram:KEY[I] for the I-th of a comma list, each a guest with
 that one number changed.
@@ -106,6 +110,9 @@ CMDLINE = ("console=ttyS0 panic=-1 loglevel=4 nokaslr page_alloc.shuffle=0 "
 DONE = "== done"
 NORTHSTAR = os.path.join(HERE, "..", "qemu", "northstar")
 NORTHSTAR_DONE = "init: done"
+RAX50V2 = os.path.join(HERE, "..", "qemu", "rax50v2")
+RAX50V2_DONE = "rax50v2-init: done"
+RAX50V2_CMDLINE = "console=ttyAMA0,115200 earlycon keep_bootcon maxcpus=1 rdinit=/init SETTLE=1"
 
 
 def frame_outputs(outputs, name, data):
@@ -297,9 +304,10 @@ def input_bits(key):
 
 
 def nvram_pairs(path):
-    """The key=value lines of an nvram text."""
+    """The key=value entries of an nvram text, one a line or NUL-terminated
+    (a stock firmware's file)."""
     pairs = {}
-    for line in open(path):
+    for line in re.split(r"[\n\0]", open(path, errors="replace").read()):
         key, eq, val = line.strip().partition("=")
         if eq:
             pairs[key] = val
@@ -380,6 +388,12 @@ def fmt_change(c):
     return s
 
 
+def rax50v2_initrd(args, initrd, nvram=()):
+    """build.sh's initramfs with the nvram's key=value changed."""
+    subprocess.run([sys.executable, os.path.join(RAX50V2, "initramfs.py"),
+                    args.rax50v2, initrd, *nvram], check=True)
+
+
 def northstar_zimage(args, d, zimage, nvram=()):
     """build.sh's Image with --nvram's nvram, key=value in nvram changed,
     compressed into zimage; d holds the Image meanwhile."""
@@ -402,10 +416,14 @@ class Runner:
         self.boardx = [sys.executable, os.path.join(HERE, "boardx.py")]
         self.work = args.work or tempfile.mkdtemp(prefix="pmap-")
         os.makedirs(self.work, exist_ok=True)
-        self.done = NORTHSTAR_DONE if args.northstar else DONE
+        self.done = (NORTHSTAR_DONE if args.northstar else
+                     RAX50V2_DONE if args.rax50v2 else DONE)
         if args.northstar:
             self.zimage = os.path.join(self.work, "zImage")
             northstar_zimage(args, self.work, self.zimage)
+        if args.rax50v2:
+            self.initrd = os.path.join(self.work, "initramfs.cpio")
+            rax50v2_initrd(args, self.initrd)
 
     def run(self, name, sets=(), nvram=None):
         """One boot, with boardx.py's --set sets and the nvram's key=value
@@ -429,6 +447,9 @@ class Runner:
         if self.args.northstar and nvram:
             zimage = os.path.join(d, "zImage")
             northstar_zimage(self.args, d, zimage, [f"{k}={v}" for k, v in nvram.items()])
+        if self.args.rax50v2 and nvram:
+            initrd = os.path.join(d, "initramfs.cpio")
+            rax50v2_initrd(self.args, initrd, [f"{k}={v}" for k, v in nvram.items()])
         bd = subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
                               stderr=open(os.path.join(d, "boardx.err"), "w"))
         for _ in range(200):
@@ -438,6 +459,8 @@ class Runner:
         console = os.path.join(d, "console.log")
         if self.args.northstar:
             status = self.boot_northstar(sock, console, zimage if nvram else self.zimage)
+        elif self.args.rax50v2:
+            status = self.boot_rax50v2(sock, console, initrd if nvram else self.initrd)
         else:
             status = self.boot_pc(sock, console)
         try:
@@ -468,6 +491,18 @@ class Runner:
             except subprocess.TimeoutExpired:
                 return "timeout"
         return "ok"
+
+    def boot_rax50v2(self, sock, console, initrd):
+        """init.c on the bcm63178 board, the WLAN's line on SPI 46, its D11
+        MAC's in the RAX50v2's device tree; the board has no PSCI to power
+        off with, so QEMU stops at init.c's end."""
+        d = self.args.rax50v2
+        q = self.qemu + ["-M", f"bcm63178,wlan-socket={sock},wlan-irq=46", "-m", "512",
+                         "-nographic", "-no-reboot", "-icount", "shift=1,sleep=off",
+                         "-kernel", os.path.join(d, "zImage"),
+                         "-dtb", os.path.join(d, "rax50v2.dtb"), "-initrd", initrd,
+                         "-append", RAX50V2_CMDLINE]
+        return self.boot_until_done(q, console)
 
     def boot_northstar(self, sock, console, zimage):
         """init.c on the bcm4708 board, as run.sh boots it, the board on
@@ -781,9 +816,10 @@ def main():
                     help="model the D11 core at this backplane address (boardd.py's "
                     "virtual chip, its revision wl-revinfo.txt's corerev or --corerev)")
     ap.add_argument("--corerev", type=lambda x: int(x, 0))
-    ap.add_argument("--d11-offset", type=lambda x: int(x, 0), default=0, metavar="OFF",
+    ap.add_argument("--d11-offset", type=lambda x: int(x, 0), metavar="OFF",
                     help="the D11 core's BAR0 offset, where its data ports are: 0 on a "
-                    "PCI board, 0x1000 on the BCM63178's WLAN (default 0)")
+                    "PCI board, 0x1000 on the BCM63178's WLAN (default 0, 0x1000 "
+                    "with --rax50v2)")
     ap.add_argument("--hold", action="store_true",
                     help="with --d11, a changed read is what the register holds from "
                     "then on (default: only that read changes, as with the replay)")
@@ -823,13 +859,18 @@ def main():
     ap.add_argument("--northstar", metavar="OUT",
                     help="the guest is DD-WRT's wl on the bcm4708 board, build.sh's "
                     "OUT; QEMU a qemu-system-arm")
+    ap.add_argument("--rax50v2", metavar="DIR",
+                    help="the guest is wlshim's wl on the bcm63178 board, "
+                    "qemu/rax50v2/build.sh's DIR; QEMU a qemu-system-arm")
     ap.add_argument("--nvram", metavar="FILE",
-                    help="with --northstar, the guest's nvram: key=value lines")
+                    help="with --northstar or --rax50v2, the guest's nvram: key=value "
+                    "lines or NUL-terminated entries")
     ap.add_argument("--nvram-map", action="store_true",
                     help="map the nvram's numbers instead of the board's reads; "
                     "out default map-BOARD-nvram")
     ap.add_argument("--timeout", type=int,
-                    help="seconds per run (default 300, 900 with --northstar)")
+                    help="seconds per run (default 300, 900 with --northstar or "
+                    "--rax50v2)")
     ap.add_argument("--kvm", action="store_true",
                     help="KVM instead of TCG with -icount: faster, runs do not repeat")
     ap.add_argument("--keep", action="store_true", help="keep each run's directory")
@@ -840,12 +881,17 @@ def main():
                       args.polls):
         ap.error("--sets names its runs: no --per-read, --only, --from, --to, "
                  "--reads, --spread or --polls")
-    if bool(args.northstar) != bool(args.nvram):
-        ap.error("--northstar and --nvram go together")
-    if args.northstar and (args.scan or args.wait is not None or args.kvm or
-                           args.kernel or args.initrd or args.bios):
-        ap.error("--northstar boots init.c: no --scan, --wait, --kvm, --kernel, "
-                 "--initrd or --bios")
+    if args.northstar and args.rax50v2:
+        ap.error("--northstar or --rax50v2, not both")
+    guest_arm = args.northstar or args.rax50v2
+    if bool(guest_arm) != bool(args.nvram):
+        ap.error("--northstar or --rax50v2 and --nvram go together")
+    if guest_arm and (args.scan or args.wait is not None or args.kvm or
+                      args.kernel or args.initrd or args.bios):
+        ap.error("--northstar and --rax50v2 boot init.c: no --scan, --wait, --kvm, "
+                 "--kernel, --initrd or --bios")
+    if args.d11_offset is None:
+        args.d11_offset = 0x1000 if args.rax50v2 else 0
     if args.nvram_map and not args.nvram:
         ap.error("--nvram-map maps --nvram's numbers")
     if args.nvram_map and (args.sets or args.per_read or args.first is not None or
@@ -856,12 +902,13 @@ def main():
     if args.wait is None:
         args.wait = 2 if args.scan else 0
     if args.timeout is None:
-        args.timeout = 900 if args.northstar else 300
+        args.timeout = 900 if guest_arm else 300
     nvram = nvram_pairs(args.nvram) if args.nvram else {}
     nvram_in = nvram_inputs(nvram)
 
     args.trace = board_trace(args.traces, args.board)
-    args.device = args.device or board_device(args.trace)
+    if not args.rax50v2:
+        args.device = args.device or board_device(args.trace)
     if args.d11 is not None and args.corerev is None:
         info = revinfo(args.trace)
         if info is None:
@@ -874,13 +921,13 @@ def main():
         args.out += "-polls"
     if args.nvram_map and not args.out_given:
         args.out += "-nvram"
-    if not args.northstar:
+    if not guest_arm:
         args.kernel, args.initrd = guest(args)
         if args.scan and b"bin/wscan" not in gzip.open(args.initrd).read():
             sys.exit(f"pmap: {args.initrd} has no wscan: build-guest.sh builds it, "
                      f"delete {cache_dir('guest')} or give --initrd")
         args.bios = firmware(args)
-    print(f"pmap: {args.trace}, {args.device}, BAR0 {args.bar_size:#x}, "
+    print(f"pmap: {args.trace}, {args.device or 'bcm63178'}, BAR0 {args.bar_size:#x}, "
           f"out {args.out}", flush=True)
 
     os.makedirs(args.out, exist_ok=True)
