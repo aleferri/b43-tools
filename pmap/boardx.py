@@ -63,10 +63,10 @@ def find_srom(queues):
     return None
 
 
-def input_key(off, bits, index):
-    kind = replay.DATA.get(off)
+def input_key(rp, off, bits):
+    kind = rp.data_port(off)
     if kind:
-        return f"{kind}:{index.get(kind, 0):#x}"
+        return f"{kind}:{rp.index.get(kind, 0):#x}"
     return f"mmio{bits}:{off:#x}"
 
 
@@ -99,7 +99,7 @@ class Logged:
         return f"mmio16:{base + 2 * (len(words) - 1):#x}", last
 
     def read(self, off, bits, val):
-        key = input_key(off, bits, self.rp.index)
+        key = input_key(self.rp, off, bits)
         n = self.seen[key] = self.seen.get(key, 0) + 1
         if self.srom_last and key == self.srom_last[0]:
             self.log.write(f"# srom crc {key} read {n}: {val:#x} -> {self.srom_last[1]:#x}\n")
@@ -157,7 +157,7 @@ def main():
         ap.error("--d11 needs --corerev")
 
     log = open(args.log, "w", buffering=1 << 20)
-    rp = replay.Replay(replay.mmiotrace(args.trace, args.bar_size))
+    rp = replay.Replay(replay.mmiotrace(args.trace, args.bar_size), base=args.d11_offset)
     b = boardd.make_board(args, rp)
     b.hold = args.hold
     b.tap = Logged(rp, log, args.set)

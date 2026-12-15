@@ -7,7 +7,9 @@ the board, to 4 other values, and records which of the driver's writes
 change.
 
 An input is a register as `replay.py` keys its reads: `phy:IDX`, `radio:IDX`,
-`obj:IDX` (the index on the data port) or `mmioBITS:OFF` (any other BAR0
+`obj:IDX` (the index on the data port, at `--d11-offset`, the D11 core's
+BAR0 offset: 0 on a PCI board, 0x1000 on the BCM63178's WLAN, whose
+backplane is mapped whole) or `mmioBITS:OFF` (any other BAR0
 offset, the SROM's words among them: `boardx.py` finds the SROM in the
 capture by its CRC and serves the CRC a changed word makes in its last word,
 so the driver does not reject it). Its values are 4 distinct primes, so

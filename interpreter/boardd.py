@@ -168,6 +168,9 @@ def add_options(ap):
                     help="model the chip's backplane")
     ap.add_argument("--host-core", type=lambda x: int(x, 0))
     ap.add_argument("--bar-size", type=lambda x: int(x, 0), default=0x4000)
+    ap.add_argument("--d11-offset", type=lambda x: int(x, 0), default=0, metavar="OFF",
+                    help="the D11 core's BAR0 offset, where the replay finds its data "
+                    "ports: 0 on a PCI board, 0x1000 on the BCM63178's WLAN (default 0)")
     ap.add_argument("--pcie-gen", type=int, choices=(1, 2),
                     help="the host core's PCIe generation (default the chip's, else 1)")
     ap.add_argument("--d11", type=lambda x: int(x, 0),
@@ -249,7 +252,8 @@ def main():
     if args.d11 is not None and args.corerev is None:
         ap.error("--d11 needs --corerev")
 
-    fallback = replay.Replay(replay.mmiotrace(args.trace, args.bar_size))
+    fallback = replay.Replay(replay.mmiotrace(args.trace, args.bar_size),
+                             base=args.d11_offset)
     b = make_board(args, fallback)
 
     if os.path.exists(args.socket):

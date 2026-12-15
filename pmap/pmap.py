@@ -116,13 +116,14 @@ def frame_outputs(outputs, name, data):
             data[off] | data[off + 1] << 8)
 
 
-def parse_log(path):
+def parse_log(path, base=0):
     """The reads (input key -> values in order), the outputs (output key ->
     values written in order) and the polls (input key -> the numbers of its
     reads in one) of a boardx.py log, and the order of the reads ((input
     key, number) of each). A poll is a register read twice or more in a
     row, with nothing in between but writes that select it again, as
-    replay.py serves them. The board's DMA and the frames it
+    replay.py serves them. base is the D11 core's BAR0 offset, where its
+    data ports are. The board's DMA and the frames it
     sends are outputs too: TXD/RXD FIFO ctrl1|ctrl2 of each descriptor, and
     each word of a frame, TX FIFO (what the driver queued, from start to
     end of frame) and AIR FIFO (what the chip sent). The DMA's ring
@@ -166,8 +167,9 @@ def parse_log(path):
                 outputs.setdefault(f"CFG {off:#04x}/{bits}", []).append(val)
                 last = None
                 continue
+            rel = off - base
             if op[0] == "R":
-                kind = DATA.get(off)
+                kind = DATA.get(rel)
                 key = (f"{kind}:{index.get(kind, 0):#x}" if kind
                        else f"mmio{bits}:{off:#x}")
                 reads.setdefault(key, []).append(val)
@@ -180,11 +182,11 @@ def parse_log(path):
                     polls.setdefault(key, set()).update(run)
                 last = key
                 continue
-            if not reselects(off, val, index):
+            if not reselects(off, val, index, base):
                 last = None
-            if off in INDEX:
-                index[INDEX[off]] = val
-            ring = dma_register(off)
+            if rel in INDEX:
+                index[INDEX[rel]] = val
+            ring = dma_register(rel)
             if ring and ring[1] in (dma.ADDR_LO, dma.ADDR_HI):
                 if ring[1] == dma.ADDR_LO:
                     ring_lo[ring[0]] = val
@@ -192,24 +194,24 @@ def parse_log(path):
                 continue
             if ring and ring[1] == dma.POINTER:
                 val = ((val - ring_lo.get(ring[0], 0)) & dma.PTR_MASK) // dma.DESC_SIZE
-            if off == 0x3FC and bits == 32:
+            if rel == 0x3FC and bits == 32:
                 out = f"PHY {val & 0xffff:#06x}"
                 val >>= 16
-            elif off == 0x3FC:
+            elif rel == 0x3FC:
                 pidx = val
                 continue
-            elif off == 0x3FE:
+            elif rel == 0x3FE:
                 out = f"PHY {pidx:#06x}"
-            elif off in (0x3F6, 0x3D8):
+            elif rel in (0x3F6, 0x3D8):
                 ridx = val
                 continue
-            elif off in (0x3FA, 0x3DA, 0x3F8):
+            elif rel in (0x3FA, 0x3DA, 0x3F8):
                 out = f"RAD {ridx:#06x}"
-            elif off == 0x160:
+            elif rel == 0x160:
                 oidx = val
                 continue
-            elif off in (0x164, 0x166):
-                out = f"SHM {oidx:#x}+{off - 0x164}/{bits}"
+            elif rel in (0x164, 0x166):
+                out = f"SHM {oidx:#x}+{rel - 0x164}/{bits}"
             else:
                 out = f"MMIO {off:#06x}/{bits}"
             outputs.setdefault(out, []).append(val)
@@ -414,6 +416,7 @@ class Runner:
         sock, log = os.path.join(d, "s"), os.path.join(d, "access.log")
         cmd = self.boardx + ["--socket", sock, "--trace", self.args.trace_txt,
                              "--bar-size", f"{self.args.bar_size:#x}",
+                             "--d11-offset", f"{self.args.d11_offset:#x}",
                              "--log", log, "--report", os.path.join(d, "report.txt")]
         for s in sets:
             cmd += ["--set", s]
@@ -773,6 +776,9 @@ def main():
                     help="model the D11 core at this backplane address (boardd.py's "
                     "virtual chip, its revision wl-revinfo.txt's corerev or --corerev)")
     ap.add_argument("--corerev", type=lambda x: int(x, 0))
+    ap.add_argument("--d11-offset", type=lambda x: int(x, 0), default=0, metavar="OFF",
+                    help="the D11 core's BAR0 offset, where its data ports are: 0 on a "
+                    "PCI board, 0x1000 on the BCM63178's WLAN (default 0)")
     ap.add_argument("--hold", action="store_true",
                     help="with --d11, a changed read is what the register holds from "
                     "then on (default: only that read changes, as with the replay)")
@@ -888,7 +894,7 @@ def main():
     for i, (status, log, d) in enumerate(bases):
         if status != "ok":
             sys.exit(f"pmap: baseline {i} {status}, see {d}/console.log")
-    parsed = [parse_log(log) for _, log, _ in bases]
+    parsed = [parse_log(log, args.d11_offset) for _, log, _ in bases]
     reads, base_out, polls = parsed[0][:3]
     order = parsed[0][3]
     noise = set()
@@ -948,7 +954,7 @@ def main():
             status, log, d = runner.run(f"r{i}", [f"{key}={v:#x}" + (f"@{n}" if n else "")])
         changed = []
         if status == "ok":
-            changed = diff(base_out, parse_log(log)[1], noise, args.diffs)
+            changed = diff(base_out, parse_log(log, args.d11_offset)[1], noise, args.diffs)
         if not args.keep:
             shutil.rmtree(d, ignore_errors=True)
         with lock:

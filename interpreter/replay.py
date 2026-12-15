@@ -24,8 +24,11 @@ driver that polls longer or shorter than the capture, a model being slower
 or faster, finds the queue where it would be. A register is its
 width and BAR0 offset, and for the D11 core's data ports the index last
 written: PHY 0x3FC (0x3FE), radio 0x3F6 (0x3FA, 0x3F8) and 0x3D8 (0x3DA),
-object window 0x160 (0x164, 0x166). The window is the BAR0 offset's, not the
-backplane's: an mmiotrace has no configuration writes to move it.
+object window 0x160 (0x164, 0x166), at the D11 core's BAR0 offset `base`: 0
+on a PCI board, whose window the driver points at the core, the core's
+offset in the mapping where a SoC's backplane is mapped whole (0x1000 on the
+BCM63178's WLAN). The window is the BAR0 offset's, not the backplane's: an
+mmiotrace has no configuration writes to move it.
 
 The driver's accesses are followed against the capture's sequence: one that
 is the capture's next, or among the next `lookahead`, moves the cursor past
@@ -43,10 +46,11 @@ DATA = {0x3FE: "phy", 0x3FA: "radio", 0x3F8: "radio", 0x3DA: "radio",
 KEEP_MISSES = 50
 
 
-def reselects(off, val, index):
+def reselects(off, val, index, base=0):
     """Whether a write selects again what a data port's index already
     selects, which does not end a poll."""
-    return off in INDEX and index.get(INDEX[off]) == val
+    kind = INDEX.get(off - base)
+    return kind is not None and index.get(kind) == val
 
 
 def mmiotrace(path, bar_size):
@@ -66,20 +70,21 @@ def mmiotrace(path, bar_size):
 
 
 class Replay:
-    def __init__(self, accesses, lookahead=256):
+    def __init__(self, accesses, lookahead=256, base=0):
         self.acc = list(accesses)
         self.lookahead = lookahead
+        self.base = base
         self.queues = {}
         self.starts = {}                # per register: whether each read starts a poll
         index, last = {}, None
         for write, bits, off, val in self.acc:
             if write:
-                if not reselects(off, val, index):
+                if not reselects(off, val, index, base):
                     last = None
-                if off in INDEX:
-                    index[INDEX[off]] = val
+                if off - base in INDEX:
+                    index[INDEX[off - base]] = val
             else:
-                key = (bits, off, index.get(DATA.get(off)))
+                key = (bits, off, index.get(DATA.get(off - base)))
                 self.queues.setdefault(key, []).append(val)
                 self.starts.setdefault(key, []).append(key != last)
                 last = key
@@ -91,8 +96,13 @@ class Replay:
         self.misses = []
         self.nmisses = 0
 
+    def data_port(self, off):
+        """The kind of data port at BAR0 offset off, None for another
+        register."""
+        return DATA.get(off - self.base)
+
     def value(self, off, bits):
-        key = (bits, off, self.index.get(DATA.get(off)))
+        key = (bits, off, self.index.get(self.data_port(off)))
         q = self.queues.get(key)
         polling = self.last == key
         if q is None:
@@ -126,26 +136,27 @@ class Replay:
         address carries the data in its high half."""
         index = {}
         for write, bits, off, val in self.acc:
-            if write and off == 0x3FC and bits == 32:
+            rel = off - self.base
+            if write and rel == 0x3FC and bits == 32:
                 index["phy"] = val & 0xFFFF
                 if kind == "phy":
                     yield True, val & 0xFFFF, val >> 16
-            elif write and off in INDEX:
-                index[INDEX[off]] = val
-            elif DATA.get(off) == kind and off not in (0x164, 0x166):
+            elif write and rel in INDEX:
+                index[INDEX[rel]] = val
+            elif DATA.get(rel) == kind and rel not in (0x164, 0x166):
                 yield write, index.get(kind, 0) & ~read_flag, val
 
     def write(self, off, val, bits):
-        if not reselects(off, val, self.index):
+        if not reselects(off, val, self.index, self.base):
             self.last = None
-        if off in INDEX:
-            self.index[INDEX[off]] = val
+        if off - self.base in INDEX:
+            self.index[INDEX[off - self.base]] = val
         self.follow(True, bits, off, val)
 
     def follow(self, write, bits, off, val):
         """Every access of the driver, answered by the replay or not."""
         if not write:
-            self.last = (bits, off, self.index.get(DATA.get(off)))
+            self.last = (bits, off, self.index.get(self.data_port(off)))
         self.accesses += 1
         end = min(self.cursor + 1 + self.lookahead, len(self.acc))
         for j in range(self.cursor, end):
