@@ -20,7 +20,9 @@ how its SROM, ARM CA7 and PCIe2 core are handled, without the router.
   the firmware does not look.
 - The modules: the FASTGate's (`lib/modules/3.4.11-rt19/extra`). `wfd.ko`
   is `fastgate/wfd-stub.S`: the real one creates RDPA objects, which need
-  `rdpa.ko` and the Runner.
+  `rdpa.ko` and the Runner. In place of `rdpa.ko`, `rdpa_stub.ko`
+  (`fastgate/rdpa-stub`): the CPU port and the dhd_helper dhd offloads to,
+  without the Runner.
 - Userland: the ASUS busybox 1.17.2 with uClibc and the CMS libraries it
   links; it has no `--install`, `/bin` links its applets.
 
@@ -92,8 +94,10 @@ with no flash behind the HS SPI controller, has no read: a NULL call.
     fastgate/uimage.py bootfs/vmlinux.lz uImage
     arm-none-eabi-as -o wfd.o fastgate/wfd-stub.S
     arm-none-eabi-ld -r -o wfd.ko wfd.o
+    fastgate/rdpa-stub/build.sh .../bcmdrivers/opensource/char/bdmf/impl1 \
+        rdpa_stub.ko
     fastgate/initramfs.py .../targets/VR9517UAC44-A-ASU FASTGATE initramfs.gz \
-        --ko wfd.ko --fastgate-bdmf
+        --ko wfd.ko --ko rdpa_stub.ko --fastgate-bdmf
     QEMU=.../qemu-system-arm fastgate/run.sh uImage initramfs.gz nvram.bin RUN
 
 FASTGATE is the FASTGate's root's WLAN tree (`lib/modules`, `etc/wlan`).
@@ -116,14 +120,34 @@ bpdump.py), `--rom` gives the ROM's contents:
     subsys-vendor=0x14e4,subsys-id=0x4365,revision=4,bar-size=0x8000,\
     bar2-size=0x800000
 
-dhd finds the chip on PCIe 0, scans the EROM, reads ChipCommon's and the
-PMU's capabilities, resets SYSMEM and sizes its RAM from banks 2 to 14
-(1.75 MiB at 0x200000), then stops in `dhd_prot_attach`:
-`dhd_runner_attach failure`. This dhd offloads to the Runner and gets its
-CPU port and helper object from `rdpa.ko`, which needs the Runner. It
-tries again 20 times.
+dhd finds the chip on PCIe 0 and brings it up as far as the host goes:
+
+1. the EROM, ChipCommon's and the PMU's capabilities;
+2. SYSMEM out of reset, its RAM sized from banks 2 to 14: 1.75 MiB at
+   0x200000 (the banks add up to 2.625 MiB), then 2.25 MiB, the `RAMSIZE`
+   of `rtecdc.bin`'s header ("Adjust dongle RAMSIZE to 0x240000");
+3. the Runner (`rdpa_stub`): CPU port 0's receive queue 7, its completion
+   ring and interrupt, no wake-up registers;
+4. the CA7 out of reset but halted (ioctrl 0x23, then 0x21), SYSMEM reset
+   again, 0 in the RAM's last word (0x43fffc);
+5. `4366c0/rtecdc.bin` into the RAM from 0x200000, all 1048159 bytes;
+6. the NVRAM below the last word (0x43df08-0x43fffb): the board's SROM
+   map (`bcm43664_RTV1907VWC3_map.bin`: "srom/otp not programmed, using
+   main memory mapped srom info"), `bcmcmn_nvramvars.bin`,
+   `bcm43664_nvramvars.bin` and the board's MAC address, 333 variables,
+   read back and compared; their size token in the last word;
+7. the firmware's first word, `0xb83ef200`, the ROM's too, written at 0,
+   the CA7 released (ioctrl 0x3, out of reset, ioctrl 0x1);
+8. the last word polled for 5 s for the address of pciedev_shared, which
+   the dongle's firmware would write: `dongle is not ready`.
+
+Then it takes the chip down and tries again.
+
+The FASTGate's own log (its `data` MTD) has the same lines: the 1.75 MiB,
+the adjustment to 0x240000, the RTV1907VWC3 map.
 
 ## Not there
 
-- The Runner, and with it `rdpa.ko`: dhd goes no further than its attach.
+- The dongle: nothing runs on the CA7, dhd stops at step 8.
+- The Runner: `rdpa_stub` answers that there is no traffic.
 - CPU1, the NAND and HS SPI controllers, the switch, DSL, USB.

@@ -12,11 +12,13 @@ ASUS kernel (no HIGHMEM) does not export; the ASUS one exports the same.
 --fastgate-bdmf takes the FASTGate's, for the FASTGate's own kernel.
 
 --ko puts a module of the chain in place of its own, wfd.ko from
-wfd-stub.S: the FASTGate's needs the Runner.
+wfd-stub.S: the FASTGate's needs the Runner. rdpa_stub.ko (rdpa-stub/),
+the Runner's CPU port and dhd_helper, is not the FASTGate's: the chain has
+it only from --ko.
 
 /init mounts proc, sys and a tmpfs /dev, loads the chain (bdmf, rdpa_gpl,
-wfd, wlcsm, wlemf, dhd) and starts a shell on the console; --init gives
-another /init. dhd has the FASTGate's arguments
+rdpa_stub, wfd, wlcsm, wlemf, dhd) and starts a shell on the console;
+--init gives another /init. dhd has the FASTGate's arguments
 (etc/init.d/bcm-base-drivers.sh): it looks for its dongle's firmware at
 firmware_path, then /4366, the chip's revision and /rtecdc.bin.
 """
@@ -33,7 +35,8 @@ LIBS = ["ld-uClibc.so.0", "libc.so.0", "libgcc_s.so.1", "libdl.so.0",
         "libutil.so.0", "public/libbcm_crc.so", "public/libbcm_flashutil.so",
         "public/libcms_boardctl.so", "public/libcms_msg.so",
         "public/libcms_util.so"]
-CHAIN = ["bdmf", "rdpa_gpl", "wfd", "wlcsm", "wlemf", "dhd"]
+CHAIN = ["bdmf", "rdpa_gpl", "rdpa_stub", "wfd", "wlcsm", "wlemf", "dhd"]
+OWN = {"rdpa_stub"}
 ARGS = {"dhd": "firmware_path=/etc/wlan/dhd mfg_firmware_path=/etc/wlan/dhd/mfg "
                "dhd_dpc_prio=5 iface_name=wl dhd_console_ms=0"}
 # The ASUS busybox (1.17.2) has no --install
@@ -49,6 +52,7 @@ mknod /dev/console c 5 1
 mknod /dev/null c 1 3
 mknod /dev/mem c 1 1
 for m in %s; do
+	test -f /%s/extra/$m.ko || continue
 	case $m in
 %s
 	*) args= ;;
@@ -57,7 +61,7 @@ for m in %s; do
 	insmod /%s/extra/$m.ko $args
 done
 exec sh </dev/console >/dev/console 2>&1
-""" % (" ".join(CHAIN),
+""" % (" ".join(CHAIN), MODVER,
        "\n".join("\t%s) args=\"%s\" ;;" % kv for kv in ARGS.items()), MODVER)
 
 
@@ -122,6 +126,8 @@ def main():
                0o755)
     ko = {os.path.basename(k)[:-3]: k for k in a.ko}
     for m in CHAIN:
+        if m in OWN and m not in ko:
+            continue
         src = os.path.join(a.fastgate, MODVER, "extra", m + ".ko")
         if m == "bdmf" and not a.fastgate_bdmf:
             src = os.path.join(a.asus, "modules", MODVER, "extra", m + ".ko")
