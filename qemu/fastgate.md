@@ -3,21 +3,24 @@ FASTGate: a BCA 4.16 kernel and dhd on bcm63138
 
 The Fastweb FASTGate (Askey RTV1907) is a BCM63138 with a BCM43664 (4366c0)
 behind PCIe 0, a FullMAC dongle that the host's `dhd` drives. On the
-`bcm63138` machine the ASUS 63138 GPL's kernel boots to a shell, and the
-FASTGate's `dhd` and its chain load and look for the dongle: the host side
-of the 4366c0, how its SROM, ARM CA7 and PCIe2 core are handled, without
-the router.
+`bcm63138` machine the FASTGate's kernel boots to a shell, and its `dhd`
+and the chain load and look for the dongle: the host side of the 4366c0,
+how its SROM, ARM CA7 and PCIe2 core are handled, without the router.
 
-- The kernel: `targets/VR9517UAC44-A-ASU/vmlinux` of the ASUS 63138 GPL
-  (smx-smx/bcm63138, `extern/broadcom-bsp-4.16L05`), 3.4.11-rt19 with the
-  FASTGate modules' vermagic, `SMP preempt mod_unload ARMv7`, no
-  MODVERSIONS. Its command line is built in and extended
-  (`CMDLINE_EXTEND`), with `earlyprintk` already: another one registers
-  the early console twice and printk loops on its first line.
-- The modules: the FASTGate's (`lib/modules/3.4.11-rt19/extra`), but
-  `bdmf.ko`, ASUS's: the FASTGate's wants `kmap_atomic`, which a kernel
-  without HIGHMEM does not export. `wfd.ko` is `fastgate/wfd-stub.S`: the
-  real one creates RDPA objects, which need `rdpa.ko` and the Runner.
+- The kernel: the FASTGate's, its bootfs' `vmlinux.lz` (image
+  4165RTV1907VW2751811, 3.4.11-rt19 #9, its configuration built in).
+  Its command line is built in and extended (`CMDLINE_EXTEND`), with
+  `earlyprintk` already: another one registers the early console twice and
+  printk loops on its first line. The ASUS 63138 GPL's kernel
+  (`targets/VR9517UAC44-A-ASU/vmlinux`) boots too, with the same vermagic,
+  but is not the modules' ABI: its `struct file` has a word more before
+  `f_count` (`f_mode` at +0x28, `f_pos` at +0x30, the FASTGate's at +0x24
+  and +0x28), and dhd, keeping a file's position at +0x28, reads
+  `rtecdc.bin` from byte 0x1d, misses `RAMSIZE` and puts the NVRAM where
+  the firmware does not look.
+- The modules: the FASTGate's (`lib/modules/3.4.11-rt19/extra`). `wfd.ko`
+  is `fastgate/wfd-stub.S`: the real one creates RDPA objects, which need
+  `rdpa.ko` and the Runner.
 - Userland: the ASUS busybox 1.17.2 with uClibc and the CMS libraries it
   links; it has no `--install`, `/bin` links its applets.
 
@@ -70,26 +73,32 @@ Without a device the kernel powers the port down.
 
 `kerSysEarlyFlashInit()` on a NAND boot reads the NVRAM through the boot
 window. The 63138's image starts at 64 KiB, after the PMC's: with 128 KiB
-blocks the NVRAM is at 0x10580. `nvram.py` writes it into an erased block,
-in the ARM's byte order: version 6, the board id (`963138REF_P502`, a
-boardparms entry of the kernel), PSI size 48, 11 MAC addresses, a base
-MAC address. On a SPI NAND strap the kernel takes the board id from the
+blocks the NVRAM is at 0x10580. The FASTGate's NAND's first block (its
+`nvram` MTD) is that block, with board id `RTV1907VWC3`. `nvram.py` writes
+an NVRAM into an erased block, in the ARM's byte order: by default version
+6, the board id (`963138REF_P502`, a boardparms entry of the kernel), PSI
+size 48, 11 MAC addresses, a base MAC address; with `--from` the
+FASTGate's, without its boot loader, and with `--mac` another base MAC
+address, a copy to share:
+
+    fastgate/nvram.py nvram.bin --from mtd3.bin --mac a2:57:8c:41:8c:ba
+
+On a SPI NAND strap the kernel takes the board id from the
 boot loader's parameters, and later reads the NVRAM through an MTD that,
 with no flash behind the HS SPI controller, has no read: a NULL call.
 
 ## Running it
 
-    fastgate/uimage.py .../targets/VR9517UAC44-A-ASU/vmlinux uImage
-    fastgate/nvram.py nand.bin
+    fastgate/uimage.py bootfs/vmlinux.lz uImage
     arm-none-eabi-as -o wfd.o fastgate/wfd-stub.S
     arm-none-eabi-ld -r -o wfd.ko wfd.o
     fastgate/initramfs.py .../targets/VR9517UAC44-A-ASU FASTGATE initramfs.gz \
-        --ko wfd.ko
-    QEMU=.../qemu-system-arm fastgate/run.sh uImage initramfs.gz nand.bin RUN
+        --ko wfd.ko --fastgate-bdmf
+    QEMU=.../qemu-system-arm fastgate/run.sh uImage initramfs.gz nvram.bin RUN
 
-FASTGATE is the FASTGate's WLAN tree (`lib/modules`, `etc/wlan`). The
-console reaches the shell after `dhd` gives up: four tries, `No Broadcom
-PCI device enumerated!`.
+FASTGATE is the FASTGate's root's WLAN tree (`lib/modules`, `etc/wlan`).
+Without a board the console reaches the shell after `dhd` gives up: four
+tries, `No Broadcom PCI device enumerated!`.
 
 ## The 4366c0
 
@@ -102,7 +111,7 @@ bpdump.py), `--rom` gives the ROM's contents:
 
     pmap/boardx.py --socket board.sock --chip 43664 --dump after-dhd.txt \
         --rom rom.bin --log acc.log --report report.txt &
-    QEMU=... fastgate/run.sh uImage initramfs.gz nand.bin RUN \
+    QEMU=... fastgate/run.sh uImage initramfs.gz nvram.bin RUN \
         -device bcm-board,bus=pcie0,socket=board.sock,device-id=0x4365,\
     subsys-vendor=0x14e4,subsys-id=0x4365,revision=4,bar-size=0x8000,\
     bar2-size=0x800000

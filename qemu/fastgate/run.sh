@@ -4,7 +4,8 @@
 #
 #   run.sh UIMAGE INITRAMFS NAND DIR [qemu options]
 #
-# UIMAGE from uimage.py, INITRAMFS from initramfs.py, NAND from nvram.py.
+# UIMAGE from uimage.py, INITRAMFS from initramfs.py, NAND the NAND's first block
+# (the FASTGate's, or nvram.py's).
 # TIMEOUT (seconds, default 300) ends it.
 set -eu
 QEMU=${QEMU:-qemu-system-arm}

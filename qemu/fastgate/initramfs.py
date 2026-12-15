@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The initramfs for the FASTGate's dhd on the bcm63138 board:
 
-    initramfs.py ASUS FASTGATE OUT [--ko FILE]... [--init FILE]
+    initramfs.py ASUS FASTGATE OUT [--ko FILE]... [--init FILE] [--fastgate-bdmf]
 
 ASUS is the VR9517UAC44-A-ASU target of the ASUS 63138 GPL (fs.install/
 and modules/), for busybox, uClibc and the CMS libraries busybox links,
@@ -9,13 +9,16 @@ and bdmf.ko; FASTGATE the FASTGate's
 WLAN tree (lib/modules, etc/wlan), for the rest of dhd's chain and the
 dongle's firmware. The FASTGate's bdmf.ko wants kmap_atomic, which the
 ASUS kernel (no HIGHMEM) does not export; the ASUS one exports the same.
+--fastgate-bdmf takes the FASTGate's, for the FASTGate's own kernel.
 
 --ko puts a module of the chain in place of its own, wfd.ko from
 wfd-stub.S: the FASTGate's needs the Runner.
 
 /init mounts proc, sys and a tmpfs /dev, loads the chain (bdmf, rdpa_gpl,
 wfd, wlcsm, wlemf, dhd) and starts a shell on the console; --init gives
-another /init.
+another /init. dhd has the FASTGate's arguments
+(etc/init.d/bcm-base-drivers.sh): it looks for its dongle's firmware at
+firmware_path, then /4366, the chip's revision and /rtecdc.bin.
 """
 
 import argparse
@@ -31,6 +34,8 @@ LIBS = ["ld-uClibc.so.0", "libc.so.0", "libgcc_s.so.1", "libdl.so.0",
         "public/libcms_boardctl.so", "public/libcms_msg.so",
         "public/libcms_util.so"]
 CHAIN = ["bdmf", "rdpa_gpl", "wfd", "wlcsm", "wlemf", "dhd"]
+ARGS = {"dhd": "firmware_path=/etc/wlan/dhd mfg_firmware_path=/etc/wlan/dhd/mfg "
+               "dhd_dpc_prio=5 iface_name=wl dhd_console_ms=0"}
 # The ASUS busybox (1.17.2) has no --install
 APPLETS = ["ash", "cat", "chmod", "cp", "dd", "dmesg", "echo", "grep",
            "insmod", "kill", "ln", "ls", "mkdir", "mknod", "mount", "ps",
@@ -44,11 +49,16 @@ mknod /dev/console c 5 1
 mknod /dev/null c 1 3
 mknod /dev/mem c 1 1
 for m in %s; do
-	echo "init: insmod $m"
-	insmod /%s/extra/$m.ko
+	case $m in
+%s
+	*) args= ;;
+	esac
+	echo "init: insmod $m $args"
+	insmod /%s/extra/$m.ko $args
 done
 exec sh </dev/console >/dev/console 2>&1
-""" % (" ".join(CHAIN), MODVER)
+""" % (" ".join(CHAIN),
+       "\n".join("\t%s) args=\"%s\" ;;" % kv for kv in ARGS.items()), MODVER)
 
 
 class Cpio:
@@ -93,6 +103,8 @@ def main():
     ap.add_argument("out")
     ap.add_argument("--ko", action="append", default=[])
     ap.add_argument("--init")
+    ap.add_argument("--fastgate-bdmf", action="store_true",
+                    help="the FASTGate's bdmf.ko, for its own kernel")
     a = ap.parse_args()
 
     c = Cpio()
@@ -111,7 +123,7 @@ def main():
     ko = {os.path.basename(k)[:-3]: k for k in a.ko}
     for m in CHAIN:
         src = os.path.join(a.fastgate, MODVER, "extra", m + ".ko")
-        if m == "bdmf":
+        if m == "bdmf" and not a.fastgate_bdmf:
             src = os.path.join(a.asus, "modules", MODVER, "extra", m + ".ko")
         src = ko.get(m, src)
         c.file("%s/extra/%s.ko" % (MODVER, m), read(src))
