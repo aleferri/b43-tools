@@ -173,30 +173,54 @@ class StatusFifo:
     entry a status: a package of len(regs) words before corerev 40, two
     from 40. A read of regs[i] gives word i of the head package, 0 with
     none; the read of the last register takes the package off (b43 and wl
-    read them in order)."""
+    read them in order).
+
+    Unbounded by default. With depth, a ring of that many entries whose
+    read and write positions are compared alone: it holds depth - 1, and
+    the write that would make depth looks to the host as an empty ring,
+    the depth entries unread lost (counted in lost). Neither the depth of
+    the hardware's FIFO nor whether it counts entries or packages is known:
+    a model of the open ucode's losses on the BCM4352, always a multiple of
+    16 statuses with the host's reads held (b43-next#18)."""
 
     def __init__(self, regs):
         self.regs = regs
-        self.entries = []
+        self.depth = None
+        self.slots = {}
+        self.rd = self.wr = 0       # entries read and written
         self.pkg = 0                # packages of the head entry read
+        self.lost = 0
 
     def __len__(self):
-        return len(self.entries)
+        n = self.wr - self.rd
+        return n if self.depth is None else n % self.depth
+
+    def _key(self, i):
+        return i if self.depth is None else i % self.depth
 
     def push(self, st):
-        self.entries.append(st)
+        """An entry the ucode wrote; True if it overran the ring."""
+        self.slots[self._key(self.wr)] = st
+        self.wr += 1
+        if self.depth is not None and self.wr - self.rd == self.depth:
+            self.rd += self.depth
+            self.lost += self.depth
+            return True
+        return False
 
     def read(self, off):
-        if not self.entries:
+        if not len(self):
             return 0
         i, n = self.regs.index(off), len(self.regs)
-        st = self.entries[0]
+        st = self.slots[self._key(self.rd)]
         word = st.words[self.pkg * n + i]
         if i == n - 1:
             self.pkg += 1
             if self.pkg * n >= len(st.words):
                 self.pkg = 0
-                self.entries.pop(0)
+                if self.depth is None:
+                    del self.slots[self.rd]
+                self.rd += 1
         return word
 
 
@@ -229,7 +253,8 @@ class TxEngine:
 
     def report(self, st):
         self.status.append(st)
-        self.txs.push(st)
+        if self.txs.push(st):
+            self.log.append((self.chip.clock, f"TX status FIFO overrun, {self.txs.depth} entries lost"))
 
     def publish(self):
         spr = self.chip.m.spr

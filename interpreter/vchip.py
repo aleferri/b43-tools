@@ -422,7 +422,7 @@ class Chip:
         w(f"UCODEREV {self.m.shm[0]:#06x} PATCH {self.m.shm[1]:#06x}\n")
         w(f"MACCONTROL {self.macctl:#010x}, GEN_IRQ_REASON {self.irq_reason():#010x}, "
           f"TX frames queued {sum(len(q) for q in self.txe.fifos)}, sent {len(self.txe.sent)}, "
-          f"statuses queued {len(self.txe.txs)}\n")
+          f"statuses queued {len(self.txe.txs)}, lost {self.txe.txs.lost}\n")
         if self.dma is not None:
             w(f"RX frames dropped for want of a buffer {self.dma.dropped}\n")
         w("MMIO registers read without a model (offset: reads):\n")

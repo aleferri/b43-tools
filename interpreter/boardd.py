@@ -145,6 +145,7 @@ def make_board(args, fallback):
             lambda: setattr(chip, "macctl", MACCONTROL_RESET)
     if args.framelen_short is not None:
         chip.rxe.framelen_short = args.framelen_short
+    chip.txe.txs.depth = args.txs_depth
     b.cores[args.d11] = chip if args.chip is None else backplane.ClockControl(chip)
     if args.chip is not None:
         def bp_read(addr):
@@ -182,6 +183,9 @@ def add_options(ap):
                     "HOSTF3 bit 12, and at 80 the interpreter cannot keep up)")
     ap.add_argument("--access-us", type=float, default=0.5,
                     help="time an access to the D11 takes, in microseconds (default 0.5)")
+    ap.add_argument("--txs-depth", type=int, metavar="N",
+                    help="the TX status FIFO as a ring of N entries (txe.StatusFifo; "
+                    "default unbounded)")
     ap.add_argument("--framelen-short", type=int, metavar="N",
                     help="bytes of a frame SPR_RXE_FRAMELEN never counts (rxe.py; default "
                     "rxe.FRAMELEN_SHORT's for the core revision)")

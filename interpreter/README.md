@@ -238,6 +238,10 @@ instructions per microsecond (`--psm-mhz`): wl sets HOSTF3 bit 12, which
 keeps the ucode's main loop from napping, and at 80 the interpreter cannot
 keep up.
 
+The TX status FIFO (`txe.StatusFifo`) is unbounded; `--txs-depth N` makes
+it a ring of N entries whose read and write positions are compared alone,
+which loses N statuses each time the ucode gets N ahead of the host.
+
 With `--ap` an AP (`accesspoint.py`) answers a driver's station on the
 virtual chip's air: probe responses, open authentication and association,
 ARP replies, the ACKs (a CTS to an RTS, whatever its flags), and beacons;
