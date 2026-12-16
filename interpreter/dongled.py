@@ -27,6 +27,12 @@ write it, the ROM too, which QEMU answers at once: the ROM's patches
 With --efw the D11 core at --d11 (default the chip's) answers from a trace of
 the firmware's own accesses to it (efw.py), as a capture answers a host.
 
+The PCIe core's device side (Pcie2Device) takes the host's doorbells: with
+--ring FILE, at each tick a FILE that exists sets the intstatus bits it holds
+in hex (doorbell 0, 100, if it is empty) and is removed. Its line, and the
+out-of-band router's status that shows it to the CPU's handler, follow
+intstatus & intmask.
+
     M <addr> <len>          read memory             -> D <bytes>
     S <addr> <bytes>        write memory            -> A
 
@@ -35,8 +41,8 @@ the BAR0 offset (A and a for writes and reads), and the time between
 accesses as T lines; --console what the chip's CPU sends ChipCommon's UART.
 
     dongled.py --socket PATH --chip NAME --dump BPDUMP [--rom FILE]
-               [--patch-bytes N] [--efw TRACE] [--log FILE] [--console FILE]
-               [--report FILE]
+               [--patch-bytes N] [--efw TRACE] [--ring FILE] [--log FILE]
+               [--console FILE] [--report FILE]
 """
 
 import argparse
@@ -71,6 +77,72 @@ class ChipMemory:
             raise SystemExit("dongled: no A to S")
 
 
+class Pcie2Device:
+    """The PCIe2 core's intstatus (0x20, written 1 to clear) and intmask
+    (0x24), seen from the chip's CPU, and its out-of-band line, its
+    oobselouta30's; its other registers are the board's."""
+    INTSTATUS, INTMASK = 0x20, 0x24
+    DOORBELL0 = 0x100
+
+    def __init__(self, base, line, inner, fallback, ring):
+        self.base, self.line = base, line
+        self.inner, self.fallback = inner, fallback
+        self.ring = ring
+        self.status = self.mask = 0
+
+    def models(self, rel, bits):
+        return rel in (self.INTSTATUS, self.INTMASK) or (
+            self.inner is not None and
+            (not hasattr(self.inner, "models") or self.inner.models(rel, bits)))
+
+    def mmio_read(self, rel, bits):
+        if rel == self.INTSTATUS:
+            return self.status
+        if rel == self.INTMASK:
+            return self.mask
+        return self.inner.mmio_read(rel, bits)
+
+    def mmio_write(self, rel, val, bits):
+        if rel == self.INTSTATUS:
+            self.status &= ~val
+        elif rel == self.INTMASK:
+            self.mask = val
+        elif self.inner is not None:
+            self.inner.mmio_write(rel, val, bits)
+        elif hasattr(self.fallback, "backplane_write"):
+            self.fallback.backplane_write(self.base + rel, val, bits)
+
+    def tick(self):
+        if not self.ring or not os.path.exists(self.ring):
+            return
+        with open(self.ring) as f:
+            bits = int(f.read().strip() or "0", 16) or self.DOORBELL0
+        os.unlink(self.ring)
+        self.status |= bits
+
+    def lines(self):
+        return 1 << self.line if self.status & self.mask else 0
+
+
+class OobRouter:
+    """The out-of-band router's status of the lines (0x100), which the
+    CPU's interrupt handler reads; its other registers are the board's."""
+    STATUS = 0x100
+
+    def __init__(self, base, lines, fallback):
+        self.base, self.lines, self.fallback = base, lines, fallback
+
+    def models(self, rel, bits):
+        return rel == self.STATUS
+
+    def mmio_read(self, rel, bits):
+        return self.lines()
+
+    def mmio_write(self, rel, val, bits):
+        if hasattr(self.fallback, "backplane_write"):
+            self.fallback.backplane_write(self.base + rel, val, bits)
+
+
 class Console:
     """ChipCommon's UART, as it fills: whole lines to the file and to
     stderr."""
@@ -95,7 +167,7 @@ class Console:
             sys.stderr.write("dongle: " + line.decode("latin1").rstrip("\r") + "\n")
 
 
-def serve(b, rx, tx, log, console):
+def serve(b, rx, tx, log, console, pcie):
     for line in rx:
         req = line.split()
         if not req:
@@ -114,11 +186,13 @@ def serve(b, rx, tx, log, console):
             console.poll()
         elif op == "T":
             b.advance(args[0])
+            pcie.tick()
             if log:
                 log.write(f"T {args[0]:x}\n")
         elif op != "Q":
             raise SystemExit(f"dongled: bad request {line!r}")
-        tx.write(f"V {val:x} 0\n" if op == "R" else "K 0\n")
+        lines = pcie.lines()
+        tx.write(f"V {val:x} {lines:x}\n" if op == "R" else f"K {lines:x}\n")
         tx.flush()
         if op == "Q":
             return
@@ -133,6 +207,7 @@ def main():
     ap.add_argument("--patch-bytes", type=int,
                     help="the bytes a ROM patch covers (default the chip's)")
     ap.add_argument("--efw", help="the firmware's accesses to its D11 core (efw.py)")
+    ap.add_argument("--ring", help="the host's doorbells (Pcie2Device)")
     ap.add_argument("--log")
     ap.add_argument("--console")
     ap.add_argument("--report")
@@ -148,6 +223,14 @@ def main():
             efw.Core(args.efw)
     cc = b.cores[0x18000000]
     console = Console(cc, args.console)
+    chip = backplane.CHIPS[args.chip]
+    host = chip["host"]
+    pcie = Pcie2Device(host, chip.get("host_line", 0), b.cores.get(host),
+                       fallback, args.ring)
+    b.cores[host] = pcie
+    if "oob_router" in chip:
+        b.cores[chip["oob_router"]] = OobRouter(chip["oob_router"],
+                                                 pcie.lines, fallback)
 
     if os.path.exists(args.socket):
         os.unlink(args.socket)
@@ -163,7 +246,7 @@ def main():
                     core.mem = ChipMemory(rx, tx)
                     if args.patch_bytes is not None:
                         core.patch_bytes = args.patch_bytes
-            serve(b, rx, tx, log, console)
+            serve(b, rx, tx, log, console, pcie)
     except (BrokenPipeError, ConnectionResetError):
         pass
     finally:

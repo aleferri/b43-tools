@@ -157,7 +157,7 @@ what dhd left (`pmap/acc2ram.py` from boardx's log):
     interpreter/dongled.py --socket dongle.sock --chip 43664 --dump after-dhd.txt \
         --rom rom.bin --efw full.txt.gz --log dongle.log --console console.txt &
     qemu-system-arm -machine bcm-dongle,socket=dongle.sock,memory-backend=ram,\
-    gic-base=0x18310000 \
+    gic-base=0x18310000,low-ram=0x100 \
         -object memory-backend-file,id=ram,size=4M,mem-path=ram.bin,share=on \
         -device loader,file=rom.bin,addr=0,force-raw=on -display none
 
@@ -169,8 +169,19 @@ phy_rev 33", "Broadcom BCM43664 802.11 Wireless Controller 10.10.122.309")
 and writes pciedev_shared's address, 0x294d0c, in its RAM's last word. Its
 console is in RAM; ChipCommon's UART it only polls.
 
+It takes interrupts as the chip does: in Thumb (the CA7's SCTLR.TE, which
+bcm-dongle sets with reset-thumb) and through the vectors it copies to 0
+at its start, which `low-ram` takes; then the out-of-band router's status
+(0x18109100) names the line. With `dongled.py --ring ring` the host's
+doorbells reach it: `dongle-cons.py ram.bin send CMD` puts a command in the
+console's input with H2D_HOST_CONS_INT, and an empty `ring` rings doorbell
+0. The firmware takes doorbell 0, as ring updates of msgbuf rings that no
+host has set up yet ("msgbuf_ring host base not inited"), and leaves the
+mailbox data and the console's input to a host that has.
+
 ## Not there
 
-- The two sides together: dhd and the dongle run apart.
+- The two sides together: dhd and the dongle run apart, and the PCIe2
+  core's DMA engines, which move msgbuf's rings, are not modelled.
 - The Runner: `rdpa_stub` answers that there is no traffic.
 - CPU1, the NAND and HS SPI controllers, the switch, DSL, USB.

@@ -698,6 +698,8 @@ CHIPS["43664"] = {
     "erom": 0x1810A000,
     "erom_words": EROM_43664,
     "host": 0x18003000,
+    "host_line": 3,             # the PCIe2 agent's oobselouta30
+    "oob_router": 0x18109000,
     "pcie_gen": 2,
     "pmu": 0x18005000,
     "sysmem": 0x18002000,
