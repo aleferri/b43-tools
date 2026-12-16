@@ -74,3 +74,29 @@ patched wlshim.ko then maps a 5 GHz channel's NVRAM:
         --rax50v2 OUT5 --nvram OUT5/RAX50v2.nvm --chanspec 0xd064 --nvram-map --only '^nvram:sb/0/'
 
 Of the 5 GHz channels 36 to 165 at 20 MHz each comes up so.
+At 40 and 80 MHz too (`--chanspec 0xd826`, `0xe02a`).
+
+A read the capture answers is not what wl wrote before it: a bit wl reads
+back to change it comes from the 2.4 GHz capture there, and is checked on
+the 5 GHz capture of the RT-AX56U, below.
+
+## The RT-AX56U's chip
+
+The RT-AX56U's capture (wl 17.10.157, its BCM6755's two slices) answers the
+guest's reads as the RAX50v2's does. `rax50v2/rtax56u.py CAPTURE SLICE OUT`
+makes an mmiotrace of a slice, 0 its 2.4 GHz WLAN0, 1 its 5 GHz WLAN1, for
+`pmap.py` or `boardx.py --trace`; `rax50v2/wlan1.py --slice 0` the 2.4 GHz
+NVRAM of the board's sb/0/ keys, as without it the 5 GHz one of its sb/1/.
+The guest comes up on both, on the RT-AX56U's NVRAM or another. Its ucode
+being 17.10.157's, wl finds the rate table 8 bytes lower in SHM than on the
+RAX50v2's capture.
+
+## Reads from a generator
+
+`boardx.py --rand-kind phy --rand-kind radio --seed N` serves the PHY's and
+the radio's reads from a generator seeded by N, the input and the read's
+number; `--rand-after REG=VAL` from the first write of VAL to PHY register
+REG on. Two runs that differ in the NVRAM after that point then read the
+same values: what they write differently does not depend on what the
+capture answered. wl's `rpcal2g` step, so, writes nothing on either
+capture.
