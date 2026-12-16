@@ -12,8 +12,12 @@
  * With gic-base the CPU's GIC (a15mpcore-priv: distributor at +0x1000, CPU
  * interface at +0x2000, the generic timer on its PPIs) is there instead,
  * and its base the CPU's CBAR; the board's lines are its first SPIs.
- * reset-thumb starts the CPU in Thumb state, as a core strapped for Thumb
- * exceptions does.
+ * low-ram puts that many bytes of RAM over the ROM at 0, which the loader
+ * fills from the ROM: the 4366c0's firmware copies its exception vectors
+ * there, and takes its interrupts through them.
+ *
+ * reset-thumb starts the CPU in Thumb state, and takes its exceptions in
+ * it (SCTLR.TE), as a core strapped for Thumb exceptions (CFGTE) does.
  *
  *   -machine bcm-dongle,socket=dongle.sock,memory-backend=ram,gic-base=...
  *   -object memory-backend-file,id=ram,size=4M,mem-path=ram.bin,share=on
@@ -48,6 +52,7 @@ struct BcmDongleState {
     MachineState parent_obj;
     ARMCPU *cpu;
     MemoryRegion rom;
+    MemoryRegion low_ram;
     MemoryRegion backplane;
     BcmBoardLink link;
     qemu_irq spi[LINES];
@@ -55,6 +60,7 @@ struct BcmDongleState {
 
     char *socket;
     uint64_t rom_size;
+    uint64_t low_ram_size;
     uint64_t ram_base;
     uint64_t gic_base;
     bool reset_thumb;
@@ -123,6 +129,10 @@ static void dongle_reset(void *opaque)
 
     cpu_reset(CPU(s->cpu));
     s->cpu->env.thumb = s->reset_thumb;
+    if (s->reset_thumb) {
+        s->cpu->env.cp15.sctlr_ns |= SCTLR_TE;
+        s->cpu->env.cp15.sctlr_s |= SCTLR_TE;
+    }
     s->cpu->env.regs[15] = 0;
 }
 
@@ -165,6 +175,11 @@ static void dongle_init(MachineState *machine)
                            &error_fatal);
     memory_region_add_subregion(sysmem, 0, &s->rom);
     memory_region_add_subregion(sysmem, s->ram_base, machine->ram);
+    if (s->low_ram_size) {
+        memory_region_init_ram(&s->low_ram, NULL, "bcm-dongle.low-ram",
+                               s->low_ram_size, &error_fatal);
+        memory_region_add_subregion_overlap(sysmem, 0, &s->low_ram, 1);
+    }
     memory_region_init_io(&s->backplane, NULL, &backplane_ops, s,
                           "bcm-dongle.backplane", BACKPLANE_SIZE);
     memory_region_add_subregion_overlap(sysmem, BACKPLANE_BASE, &s->backplane,
@@ -211,6 +226,8 @@ static void dongle_instance_init(Object *obj)
     s->link.tick_us = 1000;
     s->link.sync_us = 1;
     object_property_add_uint64_ptr(obj, "rom-size", &s->rom_size,
+                                   OBJ_PROP_FLAG_READWRITE);
+    object_property_add_uint64_ptr(obj, "low-ram", &s->low_ram_size,
                                    OBJ_PROP_FLAG_READWRITE);
     object_property_add_uint64_ptr(obj, "ram-base", &s->ram_base,
                                    OBJ_PROP_FLAG_READWRITE);
