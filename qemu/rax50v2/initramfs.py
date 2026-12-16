@@ -3,12 +3,13 @@
 DIR/init as /init, the modules DIR/modules lists (FILE PARAMS a line) as
 /lib/modules/FILE in that order, and DIR/RAX50v2.nvm as
 /lib/firmware/wlshim/RAX50v2.nvm, where wlshim's default nvram= finds it,
-with each KEY=VALUE given in place of KEY's value. With --chanspec,
+with each KEY=VALUE given in place of KEY's value, +KEY=VALUE added at
+the end if the NVRAM lacks KEY. With --chanspec,
 wlshim.ko sets the chanspec before its up (wlshim-chanspec.patch). Not
 compressed, and padded to a size that only DIR sets, so that every NVRAM
 gives the guest the same memory layout and the same DMA addresses.
 
-usage: initramfs.py DIR OUT [--chanspec CS] [KEY=VALUE]...
+usage: initramfs.py DIR OUT [--chanspec CS] [[+]KEY=VALUE]...
 """
 import io
 import os
@@ -29,13 +30,18 @@ def entry(out, name, mode, data=b"", rdev=(0, 0)):
 
 
 def nvram(data, changes):
-    """The NVRAM file with changes, KEY=VALUE each: its entries keep their
-    separators (NUL as the stock file's, or newlines)."""
+    """The NVRAM file with changes, KEY=VALUE or +KEY=VALUE each: its entries
+    keep their separators (NUL as the stock file's, or newlines), an added
+    one has a NUL."""
     for change in changes:
         key, _, val = change.partition("=")
+        add = key.startswith("+")
+        key = key.lstrip("+")
         rx = re.compile(rb"(^|[\0\n])" + re.escape(key.encode()) + rb"=[^\0\n]*")
         data, n = rx.subn(lambda m: m.group(1) + f"{key}={val}".encode(), data)
-        if n != 1:
+        if n == 0 and add:
+            data += f"{key}={val}".encode() + b"\0"
+        elif n != 1:
             sys.exit(f"initramfs.py: {key} is in the NVRAM {n} times")
     return data
 
