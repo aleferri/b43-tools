@@ -40,9 +40,14 @@ intstatus & intmask.
 the BAR0 offset (A and a for writes and reads), and the time between
 accesses as T lines; --console what the chip's CPU sends ChipCommon's UART.
 
+With --host (and --efw) a msgbuf host drives the firmware (msgbufhost.py):
+the PCIe2 core's channels are m2m.py's, the D11 core's DMA d11dma65.py's,
+and the D11 core's line, its index 1, goes to the out-of-band router.
+
     dongled.py --socket PATH --chip NAME --dump BPDUMP [--rom FILE]
                [--patch-bytes N] [--efw TRACE] [--ring FILE] [--log FILE]
                [--console FILE] [--report FILE]
+               [--host CMDS [--host-log FILE] [--d11-log FILE]]
 """
 
 import argparse
@@ -53,13 +58,16 @@ import sys
 import backplane
 import boardd
 import bpdump
+import d11dma65
 import efw
+import m2m
+import msgbufhost
 
 
 class ChipMemory:
     """The chip's memory, through QEMU, while a request waits for its reply."""
 
-    def __init__(self, rx, tx):
+    def __init__(self, rx=None, tx=None):
         self.rx, self.tx = rx, tx
 
     def read(self, addr, n):
@@ -83,23 +91,34 @@ class Pcie2Device:
     oobselouta30's; its other registers are the board's."""
     INTSTATUS, INTMASK = 0x20, 0x24
     DOORBELL0 = 0x100
+    DMA_INT = 0x80
 
-    def __init__(self, base, line, inner, fallback, ring):
+    def __init__(self, base, line, inner, fallback, ring, dma=None):
         self.base, self.line = base, line
         self.inner, self.fallback = inner, fallback
         self.ring = ring
+        self.dma = dma
         self.status = self.mask = 0
+        self.host = None
 
     def models(self, rel, bits):
         return rel in (self.INTSTATUS, self.INTMASK) or (
+            self.dma is not None and self.dma.models(rel)) or (
             self.inner is not None and
             (not hasattr(self.inner, "models") or self.inner.models(rel, bits)))
 
+    def dma_bits(self):
+        if self.dma is None:
+            return 0
+        return self.DMA_INT if any(self.dma.pending()) else 0
+
     def mmio_read(self, rel, bits):
         if rel == self.INTSTATUS:
-            return self.status
+            return self.status | self.dma_bits()
         if rel == self.INTMASK:
             return self.mask
+        if self.dma is not None and self.dma.models(rel):
+            return self.dma.read(rel)
         return self.inner.mmio_read(rel, bits)
 
     def mmio_write(self, rel, val, bits):
@@ -107,12 +126,19 @@ class Pcie2Device:
             self.status &= ~val
         elif rel == self.INTMASK:
             self.mask = val
+        elif self.dma is not None and self.dma.models(rel):
+            self.dma.write(rel, val)
         elif self.inner is not None:
             self.inner.mmio_write(rel, val, bits)
         elif hasattr(self.fallback, "backplane_write"):
             self.fallback.backplane_write(self.base + rel, val, bits)
 
-    def tick(self):
+    def doorbell(self, bits):
+        self.status |= bits
+
+    def tick(self, us=0):
+        if self.host is not None:
+            self.host.tick(us)
         if not self.ring or not os.path.exists(self.ring):
             return
         with open(self.ring) as f:
@@ -121,7 +147,7 @@ class Pcie2Device:
         self.status |= bits
 
     def lines(self):
-        return 1 << self.line if self.status & self.mask else 0
+        return 1 << self.line if (self.status | self.dma_bits()) & self.mask else 0
 
 
 class OobRouter:
@@ -167,7 +193,7 @@ class Console:
             sys.stderr.write("dongle: " + line.decode("latin1").rstrip("\r") + "\n")
 
 
-def serve(b, rx, tx, log, console, pcie):
+def serve(b, rx, tx, log, console, pcie, lines):
     for line in rx:
         req = line.split()
         if not req:
@@ -186,13 +212,13 @@ def serve(b, rx, tx, log, console, pcie):
             console.poll()
         elif op == "T":
             b.advance(args[0])
-            pcie.tick()
+            pcie.tick(args[0])
             if log:
                 log.write(f"T {args[0]:x}\n")
         elif op != "Q":
             raise SystemExit(f"dongled: bad request {line!r}")
-        lines = pcie.lines()
-        tx.write(f"V {val:x} {lines:x}\n" if op == "R" else f"K {lines:x}\n")
+        up = lines()
+        tx.write(f"V {val:x} {up:x}\n" if op == "R" else f"K {up:x}\n")
         tx.flush()
         if op == "Q":
             return
@@ -208,6 +234,12 @@ def main():
                     help="the bytes a ROM patch covers (default the chip's)")
     ap.add_argument("--efw", help="the firmware's accesses to its D11 core (efw.py)")
     ap.add_argument("--ring", help="the host's doorbells (Pcie2Device)")
+    ap.add_argument("--host", help="a msgbuf host (msgbufhost.py) taking the commands of "
+                    "this file; the PCIe2 core's DMA channels (m2m.py) and the D11 "
+                    "core's of rev 65 (d11dma65.py) modelled")
+    ap.add_argument("--host-log", help="the host's log")
+    ap.add_argument("--d11-log", help="the DMA: the D11 core's frames taken and received, "
+                    "the PCIe2 core's transfers")
     ap.add_argument("--log")
     ap.add_argument("--console")
     ap.add_argument("--report")
@@ -218,19 +250,35 @@ def main():
     fallback = bpdump.Dump(args.dump)
     d11 = args.d11
     b = boardd.make_board(args, fallback)
+    chip = backplane.CHIPS[args.chip]
+    d11_base = d11 if d11 is not None else chip["d11_core"]
+    chipmem = ChipMemory()
+    mem = m2m.Memory(chipmem, m2m.HostMemory(),
+                     [(base, size) for base, size, _w in chip.get("memories", ())])
+    d11core = None
+    dmalog = open(args.d11_log, "w") if args.d11_log else None
     if args.efw:
-        b.cores[d11 if d11 is not None else backplane.CHIPS[args.chip]["d11_core"]] = \
-            efw.Core(args.efw)
+        b.cores[d11_base] = efw.Core(args.efw)
+        if args.host:
+            d11core = d11dma65.D11Dma65(b.cores[d11_base], mem, dmalog)
+            b.cores[d11_base] = d11core
     cc = b.cores[0x18000000]
     console = Console(cc, args.console)
-    chip = backplane.CHIPS[args.chip]
     host = chip["host"]
     pcie = Pcie2Device(host, chip.get("host_line", 0), b.cores.get(host),
-                       fallback, args.ring)
+                       fallback, args.ring, m2m.Pcie2Dma(mem, log=dmalog) if args.host else None)
+    if args.host:
+        pcie.host = msgbufhost.Host(chipmem, mem.host, args.host,
+                                    open(args.host_log or os.devnull, "w"),
+                                    pcie.doorbell, d11core)
     b.cores[host] = pcie
+    d11_line = 1 << chip.get("d11_line", 1)
+
+    def lines():
+        return pcie.lines() | (d11_line if d11core is not None and d11core.line() else 0)
+
     if "oob_router" in chip:
-        b.cores[chip["oob_router"]] = OobRouter(chip["oob_router"],
-                                                 pcie.lines, fallback)
+        b.cores[chip["oob_router"]] = OobRouter(chip["oob_router"], lines, fallback)
 
     if os.path.exists(args.socket):
         os.unlink(args.socket)
@@ -241,12 +289,13 @@ def main():
     log = open(args.log, "w") if args.log else None
     try:
         with conn.makefile("r") as rx, conn.makefile("w") as tx:
+            chipmem.rx, chipmem.tx = rx, tx
             for core in b.cores.values():
                 if isinstance(core, backplane.Sysmem):
-                    core.mem = ChipMemory(rx, tx)
+                    core.mem = chipmem
                     if args.patch_bytes is not None:
                         core.patch_bytes = args.patch_bytes
-            serve(b, rx, tx, log, console, pcie)
+            serve(b, rx, tx, log, console, pcie, lines)
     except (BrokenPipeError, ConnectionResetError):
         pass
     finally:
