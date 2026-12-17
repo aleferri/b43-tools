@@ -79,7 +79,7 @@ def send(ram, cmd):
     if len(msg) > CBUF_LEN:
         sys.exit("command too long")
     ram.write(c + CBUF, msg)
-    ram.w32(c + 0, 1)
+    ram.w32(c + 0, len(cmd))
     mb = ram.r32(ram.shared() + H2D_MB_DATA)
     ram.w32(mb, ram.r32(mb) | H2D_HOST_CONS_INT)
     with open(os.path.join(os.path.dirname(os.path.abspath(sys.argv[1])),
