@@ -179,9 +179,40 @@ console's input with H2D_HOST_CONS_INT, and an empty `ring` rings doorbell
 host has set up yet ("msgbuf_ring host base not inited"), and leaves the
 mailbox data and the console's input to a host that has.
 
+## The dongle's host
+
+With `--host CMDS` dongled.py is the dongle's host as well: brcmfmac's
+msgbuf on the five common rings (`interpreter/msgbufhost.py`), the PCIe2
+core's memory-to-memory channels that move them (`interpreter/m2m.py`), and
+the D11 core's DMA of rev 65 around the efw replay
+(`interpreter/d11dma65.py`):
+
+    interpreter/dongled.py --socket dongle.sock --chip 43664 --dump after-dhd.txt \
+        --rom rom.bin --efw full.txt.gz --host host.cmd --host-log host.log \
+        --d11-log d11.log --log dongle.log --console console.txt &
+
+The doorbell that makes the firmware fetch the rings is the PCIe2 core's
+intstatus bit 16; bit 8 takes the mailbox (the console's input), bit 6 is
+taken as a PERST and resets the core. A channel's completion is bit 7,
+after which the firmware reads the channels' statuses at 0x190 and 0x198.
+The firmware gives the channels the host's addresses as the host wrote
+them, with no extension: an address outside the chip's ROM and RAM is the
+host's.
+
+The commands of `host.cmd` (ioctls, iovars, frames into the D11's receive
+FIFOs, waits) run one after the other; `host.log` has the completions and
+events, `d11.log` each frame the firmware posts to the D11 core, its
+transmit and AQM descriptors and its TX header, each frame received, the
+TX statuses and the PCIe2 channels' transfers. After `ioctl 2` (WLC_UP)
+and `ioctl 50` (WLC_SCAN) the firmware sends its probe requests on FIFO 3;
+a probe response put in FIFO 2 comes back in `ioctl 51`'s scan results.
+The D11's reads still come from efw-full in its order: past the scan the
+firmware's own state and the replay part, and the longer a run the less it
+follows (the PHY's calibrations time out, a join stops after its probes).
+
 ## Not there
 
-- The two sides together: dhd and the dongle run apart, and the PCIe2
-  core's DMA engines, which move msgbuf's rings, are not modelled.
+- The two sides together: dhd and the dongle run apart; on the dongle's
+  side msgbufhost.py stands for dhd.
 - The Runner: `rdpa_stub` answers that there is no traffic.
 - CPU1, the NAND and HS SPI controllers, the switch, DSL, USB.
