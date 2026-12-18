@@ -5,7 +5,8 @@
 # the firmware in $FW (b43/*.fw, b43-fwcutter's output), and the host's
 # hostapd and iw with their libraries. The init loads b43-next, starts
 # hostapd on wlan0 (SSID b43test, channel CHANNEL, HT40+ with HT40=1),
-# waits UPWAIT seconds and reads init.c's step mark MARK (boardd.py
+# waits UPWAIT seconds, takes 10.0.0.1/24 with a TCP sink on port 5001
+# (boardd.py --station-tcp), reads init.c's step mark MARK (boardd.py
 # --station MARK), then WAIT seconds, and prints the station table.
 #
 #   B43_NEXT=... FW=... build-guest-b43.sh OUTDIR    -> OUTDIR/vmlinuz, OUTDIR/initrd.gz
@@ -91,6 +92,7 @@ EOC
 	hostapd -t /etc/hostapd.conf >/dev/console 2>&1 &
 	sleep "${UPWAIT:-25}"
 	ip addr add 10.0.0.1/24 dev wlan0
+	(while :; do nc -l -p 5001 >/dev/null; done) &
 	mark "$BAR" "${MARK:-7}"
 fi
 sleep "${WAIT:-5}"
