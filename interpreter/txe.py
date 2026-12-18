@@ -130,6 +130,7 @@ ENC_CCK, ENC_OFDM, ENC_HT = 0, 1, 2
 OFDM_MBPS = {0xB: 6, 0xF: 9, 0xA: 12, 0xE: 18, 0x9: 24, 0xD: 36, 0x8: 48, 0xC: 54}
 CCK_SIGNAL = (0x0A, 0x14, 0x37, 0x6E)   # 1, 2, 5.5, 11 Mb/s
 HT_BITS = (26, 52, 78, 104, 156, 208, 234, 260)   # data bits per symbol, MCS 0..7, 20 MHz
+HT_LTFS = {1: 1, 2: 2, 3: 4, 4: 4}     # HT-LTFs of N spatial streams, after L-STF..HT-STF
 # no ACK within SIFS + a slot + the PHY's RX start delay after the end of a
 # frame that wants one: COND_RX_RSPTMOUT (0x23; the ucode counts it in
 # macstat rxrsptmout, d11.h; OpenFWWF's COND_TX_PMQ). The hardware's own
@@ -155,7 +156,7 @@ def air_us(plcp, phy_ctl):
     if enc == ENC_HT:
         mcs, length = plcp[0] & 0x7F, plcp[1] | plcp[2] << 8
         streams = mcs // 8 + 1
-        pre = 28 + 4 * streams
+        pre = 20 + 8 + 4 + 4 * HT_LTFS[streams]
         return pre, pre + 4 * -(-(22 + 8 * length) // (HT_BITS[mcs % 8] * streams))
     return None
 
