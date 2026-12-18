@@ -39,7 +39,10 @@ its interface is up, so that it transmits its probe requests, and waits
 
 ## What it needs
 
-- QEMU built with b43-tools' `qemu/` (branch `vchip`): `bcm-board`;
+- QEMU built with reverbd's `qemu/` (github.com/aleferri/reverbd): `bcm-board`;
+  for `--northstar` and `--rax50v2` its host scripts too, which `pmap.py`
+  finds at `../../qemu` (this repository as reverbd's submodule) or at
+  `$REVERBD_QEMU`;
 - this repository's `interpreter/` (`board.py`, `boardd.py`, `replay.py`),
   which `pmap.py` finds next to its own directory;
 - b43-next-traces;
@@ -128,7 +131,7 @@ whose models answer what the driver reads before a capture starts.
 ## On the Northstar board
 
 With `--northstar OUT` the guest is DD-WRT's `wl` 7.14.164.18 on the
-bcm4708 board (`../qemu/northstar.md`) instead of `broadcom-sta` on a PC:
+bcm4708 board (reverbd's `qemu/northstar.md`) instead of `broadcom-sta` on a PC:
 `build.sh`'s `OUT`, the nvram `--nvram FILE`'s `key=value` lines, the board
 on PCIe 0 as `run.sh` puts it, QEMU a `qemu-system-arm` with `bcm4708`. A
 run ends at `init.c`'s `init: done`, `--timeout` 900 s by default. `wl`

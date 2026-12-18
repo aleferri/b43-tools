@@ -38,10 +38,10 @@ or more of boardx.py's --set, INPUT=VALUE or INPUT=VALUE@READS, each a run
 of its own.
 
 With --northstar OUT the guest is DD-WRT's wl on the bcm4708 board
-(qemu/northstar.md): build.sh's OUT with the nvram --nvram FILE names,
+(reverbd's qemu/northstar.md): build.sh's OUT with the nvram --nvram FILE names,
 compressed once per nvram (zimage.sh); QEMU is then a qemu-system-arm.
 With --rax50v2 DIR the guest is wlshim's wl on the bcm63178 board
-(qemu/rax50v2.md), qemu/rax50v2/build.sh's DIR: its initramfs carries
+(reverbd's qemu/rax50v2.md), its rax50v2/build.sh's DIR: its initramfs carries
 --nvram FILE, the stock RAX50v2.nvm, built once per nvram (initramfs.py);
 QEMU is a qemu-system-arm, the D11 core at 0x1000.
 --nvram-map maps the nvram's numbers instead of the board's reads:
@@ -108,9 +108,10 @@ def dma_register(off):
 CMDLINE = ("console=ttyS0 panic=-1 loglevel=4 nokaslr page_alloc.shuffle=0 "
            "randomize_kstack_offset=off")
 DONE = "== done"
-NORTHSTAR = os.path.join(HERE, "..", "qemu", "northstar")
+QEMU_HOSTS = os.environ.get("REVERBD_QEMU", os.path.join(HERE, "..", "..", "qemu"))
+NORTHSTAR = os.path.join(QEMU_HOSTS, "northstar")
 NORTHSTAR_DONE = "init: done"
-RAX50V2 = os.path.join(HERE, "..", "qemu", "rax50v2")
+RAX50V2 = os.path.join(QEMU_HOSTS, "rax50v2")
 RAX50V2_DONE = "rax50v2-init: done"
 RAX50V2_CMDLINE = "console=ttyAMA0,115200 earlycon keep_bootcon maxcpus=1 rdinit=/init SETTLE=1"
 
@@ -863,10 +864,10 @@ def main():
                     "OUT; QEMU a qemu-system-arm")
     ap.add_argument("--rax50v2", metavar="DIR",
                     help="the guest is wlshim's wl on the bcm63178 board, "
-                    "qemu/rax50v2/build.sh's DIR; QEMU a qemu-system-arm")
+                    "reverbd's qemu/rax50v2/build.sh's DIR; QEMU a qemu-system-arm")
     ap.add_argument("--chanspec", metavar="CS",
                     help="with --rax50v2, the chanspec wlshim sets before its up "
-                    "(qemu/rax50v2/wlshim-chanspec.patch), e.g. 0xd024")
+                    "(reverbd's qemu/rax50v2/wlshim-chanspec.patch), e.g. 0xd024")
     ap.add_argument("--nvram", metavar="FILE",
                     help="with --northstar or --rax50v2, the guest's nvram: key=value "
                     "lines or NUL-terminated entries")

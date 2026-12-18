@@ -221,7 +221,8 @@ values in the capture's order, the D11's data ports keyed by the index last
 written. The board counts those reads by backplane address, which is what of
 the board is still to be modelled, and the replay counts how closely the
 driver retraces the capture. `boardd.py` serves the board to QEMU's
-`bcm-board` device (`../qemu/`), so that a driver in a guest runs on it, and
+`bcm-board` device (`qemu/` of reverbd, github.com/aleferri/reverbd, which
+has this repository as a submodule), so that a driver in a guest runs on it, and
 lets the cores reach the guest's memory, as the chip's DMA does:
 
     ./boardd.py --socket /tmp/board.sock --trace attach.txt --bar-size 0x8000
@@ -265,20 +266,20 @@ ports, the D11 at 0x18001000 as the virtual chip (corerev 29), and the rest
 from the capture. A driver can attach to it from the chip id on, which an
 attach capture does not hold when its trap is armed after the probe's first
 reads: DD-WRT's wl 7.14.164.18 on the R6400 v2's attach capture attaches and
-brings its interface up on ucode29 (`../qemu/northstar.md`). `--chip 4360`
+brings its interface up on ucode29 (reverbd's `qemu/northstar.md`). `--chip 4360`
 is the R7000's BCM4360, with a PCIe gen2 core (`PCIe2Core`). Since no
 capture holds its attach, the chip gives what the attach reads beyond the
 backplane: the OTP's PMU resource, a PLL control word, and the PHY and
 radio identity registers.
 
 `dongled.py` serves the same board to the chip's own CPU: QEMU's
-`bcm-dongle` machine (`../qemu/`) runs a FullMAC chip's firmware, and its
+`bcm-dongle` machine (reverbd's `qemu/`) runs a FullMAC chip's firmware, and its
 accesses to the backplane go to the cores' models by address, the rest to an
 efw-bpdump dump (`--dump`). With `--chip 43664` the board has the
 4366c0's backplane, SYSMEM with its ROM patches, the GCI's commands done at
 once and ChipCommon's UART; with `--efw` the D11 core answers from a trace
 of the firmware's own accesses to it (`efw.py`, b43-next-traces' efw
-traces), as a capture answers a host. `../qemu/fastgate.md` boots the
+traces), as a capture answers a host. Reverbd's `qemu/fastgate.md` boots the
 FASTGate's firmware on it.
 
 `lockstep.py` co-simulates a host op stream with the ucode as one machine:
