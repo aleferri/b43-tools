@@ -170,8 +170,11 @@ class Crypto:
 MACCTL_CONDS = ((0x24, 0x00000001), (0x3D, 0x00020000), (0x3E, 0x00040000))
 # ucode65's main loop goes to its suspend (0x0EB7, the IRQ 0x1 after it)
 # while 0x38 is false (0x0041), and waits there until it is true (0x0EC2):
-# the enable. INFRA's and AP's are not known.
-MACCTL_CONDS64 = ((0x38, 0x00000001),)
+# the enable. INFRA's is 0x34 and AP's 0x35: ucode65 answers a probe
+# request only with 0x35 (0x0DA8) and leaves it to the host with 0x34
+# (0x0DA9), and its main loop skips the beacon's work without 0x35 (0x0069),
+# a reading of the ucode
+MACCTL_CONDS64 = ((0x38, 0x00000001), (0x34, 0x00020000), (0x35, 0x00040000))
 # ucode65's numbers of the model's conditions, where its main loop tests
 # them: TX_NOW at 0x10 (jext 0x90 at 0x0049, whose handler 0x04C6 starts the
 # frame with SPR 0x320), TX_DONE at 0x11 (0x004B, and the wait after the
@@ -186,13 +189,30 @@ MACCTL_CONDS64 = ((0x38, 0x00000001),)
 # on the air, a hypothesis. It then waits for SPR 0x02B's bit 15 to clear
 # (0x0C6E), every frame's as an A-MPDU member's (rx_next_len)
 RX_BRC64 = 0x0040
-# A frame of 20 bytes or more ucode65 takes only with 0x31 (0x0CA8), else
-# counts it at SHM 0x85 and drops it; in a response's timeout 0x31 spares
-# the backoff's doubling (0x0945). A frame to the chip, its RA a SELF row
-# of the AMT, from its PLCP: a hypothesis
-RX_RA_COND64 = 0x31
+# ucode65 puts SPR 0x2A3, or 0x2A4 with SPR 0x29F bit 10, in the RX header's
+# first word and drops a frame where either passes SHM 0x10, the longest
+# (0x0D5F..0x0D66): the frame's bytes, PLCP and FCS included, as FRAMELEN,
+# a hypothesis. It pushes the header with SPR 0x008 at 0x12 words and waits
+# for 0 there (0x104F..0x1052): the RXE counts the words it takes
+RX_LEN64 = (0x2A3, 0x2A4)
+# The RXE's lookup: the RA's row in bits 7:0 of SPR 0x274 with 0x61 (0x0B4C),
+# the TA's in bits 15:8 with 0x62 (0x0B52, 0x0B83: the BSSID row 0x3E there
+# is a station's AP), a row of any kind, a hypothesis
+RX_LOOKUP_IDX64 = (0, 8)
+# addr1's words in SPR 0x249, 0x248, 0x247, which ucode65 compares with SHM
+# 0x184..0x186 for a frame no SELF row took (0x0B5C..0x0B63), and addr2's in
+# 0x252, 0x251, 0x250, the RA of its ACK (0x09F0..0x09F2)
+RX_ADDR_SPRS64 = ((0x249, 0x248, 0x247), (0x252, 0x251, 0x250))
+# Its RX conditions where they are tested: a PLCP at 0x07 (0x0051, whose
+# handler 0x0AA0 reads the PHY's RSSI and sets the reception up), the
+# frame's end at 0x02 (0x0052, and the waits at 0x0B36, 0x0B8E), a good
+# FCS at 0x31 (0x0CA8: else SHM 0x85, rxbadfcs, counts it; 0x092C, a
+# response). 0x06 and 0x0F go to 0x0E93, which reads the RXE's errors in
+# SPR 0x024 and counts or drops: errors, not modelled. 0x03 the ucode
+# counts at SHM 0x87, rxcrsglitch, when no frame follows (0x0A98): the
+# carrier, not modelled
 COND_MAP64 = ((0x20, 0x10), (0x21, 0x12), (0x22, 0x11), (0x23, 0x2A), (0x2F, 0x18),
-              (0x2C, 0x2B), (0x0E, 0x02))
+              (0x2C, 0x2B), (0x0E, 0x07), (0x06, 0x02), (0x03, 0x31))
 
 
 @dataclass(frozen=True)
@@ -213,7 +233,17 @@ class Core:
     w1c_sprs: tuple = ()    # SPRs a ucode write of 1 clears
     rx_brc: int = 0         # the condition register's SPR_BRC bit a frame on the air holds
     rx_next_len: bool = False   # SPR 0x02B a frame's length from its PLCP, as an A-MPDU member's
-    rx_ra_cond: int = None  # the condition a frame whose RA is a SELF row of the AMT holds
+    rx_auto_lookup: bool = False    # the AMT lookup once the addresses are in, no command
+    rx_dma_gate: bool = False   # a push reaches the RX DMA only with SPR 0x290 bit 0
+    rx_len_sprs: tuple = ()     # SPRs that count the frame's bytes, as FRAMELEN
+    rx_hdr_taken: bool = False  # SPR_RXE_RXHDR_LEN reads 0 once a push took the header
+    rx_lookup_idx: tuple = (8, None)    # the RA's and the TA's AMT rows in SPR 0x274: bit shifts
+    rx_addr_sprs: tuple = ()    # the SPRs of addr1's and addr2's words, as they come in
+    dma_aqm: bool = False   # the DMA's transmit engines per queue, with AQM ones (dma65.py)
+    rx_rssi: bool = False   # the PHY's status words carry a frame's power (rxe.rssi_status)
+    rx_ba_sprs: tuple = ()  # the block ack record's SPRs (rxe.BlockAckRecord)
+    rx_fcs_held: bool = False   # an A-MPDU member's FCS verdict holds to the next one's end
+    rx_end_level: bool = False  # COND_RX_COMPLETE falls with the frame's push or drop
     irq_raise: tuple = ()   # (SPR a ucode write raises IRQ bits through, the IRQ SPR)
     assumed: bool = False
 
@@ -349,25 +379,43 @@ _PROFILES = (
     ((40, 63), Core(corerev=42, isa=psm15, buses=(PHY_GO, RADIO, TEMPLATE40),
                     handshakes=(CORECTL, ADDR_CMD), tx_go=TX_SERIAL,
                     read_from=(40, 41, 42, 43, 46, 49), crypto=CRYPTO40,
-                    host_regs=(XMTFIFOCMD_BUSY, AGGFIFODATA0_GO))),
-    # corerev 42's but for the instruction set, the buses and the enable's
-    # condition: nothing else of it read yet
+                    host_regs=(XMTFIFOCMD_BUSY, AGGFIFODATA0_GO), rx_dma_gate=True)),
+    # corerev 42's but for the instruction set, the buses, the conditions,
+    # the DMA (dma65.py) and the receive engine's ways (RX_LEN64 and on).
+    # ucode65 never writes the lookup command of corerev 42 (SPR 0x260 bit
+    # 0): it writes 0 there at a frame's start (0x0B34), waits for SPR
+    # 0x240's header (0x0B35) and then for SPR 0x271 bit 0 (0x0B49), and
+    # reads the rows in SPR 0x274 (0x0B4C, 0x0B52), a control frame's as
+    # well. Here the RXE looks the addresses up itself once they are in: a
+    # hypothesis. It records an A-MPDU member for the block ack
+    # (rxe.BlockAckRecord) only with its good FCS (0x31) still there after
+    # its push (0x0D6A), when the next member already streams: the verdict
+    # holds until that one's end (rx_fcs_held). A frame's end it takes in its
+    # main loop (0x0052) as one to finish, and waits there for one that is
+    # not there (0x0C6D..0x0C6F) if the frame went before, as when the ucode
+    # drops what it receives to send (0x13E8 at 0x04D1): the end falls with
+    # the frame (rx_end_level)
     ((64, 127), Core(corerev=65, isa=psm64, buses=(PHY64, RADIO64, TEMPLATE40),
-                     handshakes=(CORECTL, ADDR_CMD), tx_go=TX_SERIAL,
-                     read_from=(), crypto=CRYPTO40,
-                     host_regs=(XMTFIFOCMD_BUSY, AGGFIFODATA0_GO),
-                     macctl_conds=MACCTL_CONDS64, cond_map=COND_MAP64,
-                     w1c_sprs=(0x08E,), rx_brc=RX_BRC64, rx_next_len=True,
-                     rx_ra_cond=RX_RA_COND64)),
+                      handshakes=(CORECTL, ADDR_CMD), tx_go=TX_SERIAL,
+                      read_from=(), crypto=CRYPTO40,
+                      host_regs=(XMTFIFOCMD_BUSY, AGGFIFODATA0_GO),
+                      macctl_conds=MACCTL_CONDS64, cond_map=COND_MAP64,
+                      w1c_sprs=(0x08E,), rx_brc=RX_BRC64, rx_next_len=True,
+                      rx_auto_lookup=True, rx_len_sprs=RX_LEN64,
+                      rx_hdr_taken=True, rx_lookup_idx=RX_LOOKUP_IDX64,
+                      rx_addr_sprs=RX_ADDR_SPRS64, dma_aqm=True,
+                      rx_rssi=True, rx_ba_sprs=(0x265, 0x266, 0x267),
+                      rx_fcs_held=True, rx_end_level=True)),
     # corerev 65's but for the instruction set, the buses, the handshakes,
-    # the IRQs and the enable's condition: nothing else of it read yet
+    # the IRQs and the enable's condition, without its receive engine's ways
+    # and its DMA: nothing else of it read yet
     ((128, None), Core(corerev=130, isa=psm130, buses=(PHY130, RADIO130, TEMPLATE40),
                        handshakes=(CORECTL130, ADDR_CMD, GO_400), tx_go=TX_SERIAL,
                        read_from=(), crypto=CRYPTO40,
                        host_regs=(XMTFIFOCMD_BUSY, AGGFIFODATA0_GO),
                        macctl_conds=MACCTL_CONDS130, cond_map=COND_MAP64,
                        w1c_sprs=(0x08E,), rx_brc=RX_BRC64, rx_next_len=True,
-                       rx_ra_cond=RX_RA_COND64, irq_raise=IRQ_RAISE130)),
+                       irq_raise=IRQ_RAISE130)),
 )
 
 

@@ -266,6 +266,7 @@ differing between frames, and bit 15, which ucode42 takes as an abort
 (0x0927), once in 2068 samples, while FRAMELEN stood still for 510 us.
 """
 
+import struct
 from dataclasses import dataclass, field, replace
 
 COND_RX_FCS_GOOD, COND_RX_BADPLCP, COND_RX_COMPLETE = 0x03, 0x05, 0x06
@@ -287,8 +288,7 @@ NEXT_NONE = 0x8000
 NEXT_EOF = 0x4000               # the delimiter's EOF (corerev 40+, RxFrame.eof)
 # corerev 65 (Core.rx_next_len): SPR 0x02B takes a frame's length once its
 # first 24 bytes, a header with three addresses, or all of it are in: ucode65
-# then tells a frame shorter than an ACK by FRAMELEN (0x0CA7) and one to it
-# (Core.rx_ra_cond) at once. A hypothesis
+# then tells a frame shorter than an ACK by FRAMELEN (0x0CA7). A hypothesis
 RX_GATE_HDR = 24
 SPR_RXE_STAT40 = 0x263
 SPR_RXE_HDR40 = 0x240
@@ -339,9 +339,15 @@ class RxFrame:
     subbands: int = None        # corerev 40+: the 20 MHz sub-bands it came on (default: all four for VHT, the control one else)
     behind: tuple = ()          # A-MPDU: the MPDUs after this one (MPDU and FCS each)
     member: bool = False        # an A-MPDU member after the first: no PLCP event
-    eof: bool = None            # corerev 40+: a VHT PPDU of one MPDU: its delimiter's EOF (True: an S-MPDU), None: as a frame alone
+    eof: bool = None            # corerev 40+: a PPDU of one delimited MPDU (VHT, HT's aggregation bit): its delimiter's EOF (True: an S-MPDU), None: as a frame alone
     behind_ok: tuple = ()       # A-MPDU: the FCS verdicts of the MPDUs `behind`, good where it is shorter
     response: bool = False      # an ACK, CTS or Block Ack SIFS after the chip's frame: never deferred
+    dbm: float = None           # its power at the antenna (Core.rx_rssi)
+
+    @property
+    def aggregate(self):
+        """Delimited: an A-MPDU's MPDU, an S-MPDU's included."""
+        return bool(self.behind or self.member or self.eof is not None)
 
     def air(self):
         """From the first bit to the last, in microseconds."""
@@ -356,6 +362,96 @@ class Pushed:
     data: bytes
     clock: int
     frame: RxFrame = field(repr=False, default=None)
+
+
+# corerev 65: ucode65 copies the status words to RX header bytes 4..13
+# (0x0C84..0x0C89), where the firmware reads bit 5 of the first as the
+# RSSI's being there, the sub-bands with a signal in byte 7 and a byte a RF
+# core in 9..12 (docs/b67-4366c0.md): those bytes of the words, the frame's
+# power in each core, a model
+RSSI_VALID, RSSI_CORES = 0x0020, 4
+
+
+def rssi_status(f):
+    """The PHY's status words of a frame of power f.dbm on every RF core."""
+    b = bytearray(12)
+    b[0] = RSSI_VALID
+    b[3] = f.subbands if f.subbands is not None else (0xF if f.ftype == 3 else 0x1)
+    rssi = max(-128, min(0, round(f.dbm))) & 0xFF
+    b[5:5 + RSSI_CORES] = bytes([rssi] * RSSI_CORES)
+    return struct.unpack("<6H", b)
+
+
+class BlockAckRecord:
+    """corerev 65's record of the MPDUs received under a block ack agreement,
+    for the block ack that answers them (Core.rx_ba_sprs: SPRs 0x265, 0x266,
+    0x267), as ucode65 drives it:
+
+      0x265   a command in bits 3:0, bit 0 its go, read as clear once done
+              (0x0527 waits for it): 5 records the MPDU just pushed, its
+              sequence number in bits 15:4 (0x0D71, from its sequence
+              control); 3 sets a register (0x0CBE, 0x101F, a BAR's); 7 at the
+              start of a transmission (0x04CE), before a block ack is read
+      0x266   the register 0x267 writes (4: 0x0CBF..0x0CC1, an MPDU's number
+              less 63), or 0x8000 to read the bitmap
+      0x267   written, that register; read after 0x8000, the bitmap's four
+              words from the lowest, then its starting sequence number
+              (0x0529..0x0532), which the ucode reads only with a first word
+              that is not 0
+
+    A record is of the transmitter and TID of the frame received last, the
+    numbers within 64 of the highest recorded, as a recipient's scoreboard
+    (802.11's WinStartR); register 4 forgets those under it. The bitmap
+    starts at the lowest number kept. A model: which commands the hardware
+    has, and their bits, are readings of the ucode."""
+
+    CMD_GO, CMD_RECORD, REG_LOW, READ = 0x1, 0x5, 0x4, 0x8000
+    WINDOW = 64
+
+    def __init__(self, rxe, sprs):
+        self.rxe = rxe
+        self.cmd, self.reg, self.data = sprs
+        self.watched = set(sprs)
+        self.records = {}       # (TA, TID) -> the numbers recorded, the highest last
+        self.sel = 0
+        self.out = []
+
+    def key(self):
+        f = self.rxe.last
+        mpdu = f.data[PLCP_LEN:] if f is not None else b""
+        qos = mac_header_len(mpdu) and len(mpdu) > 24 and mpdu[0] & 0x80
+        return bytes(mpdu[10:16]), mpdu[24] & 0xF if qos else 0
+
+    def keep(self, nums, low):
+        """The numbers of nums from low on, within the window."""
+        return [n for n in nums if (n - low) % 4096 < self.WINDOW]
+
+    def written(self, n, old, new):
+        spr = self.rxe.chip.m.spr
+        if n == self.cmd and not new & self.CMD_GO:
+            return
+        nums = self.records.setdefault(self.key(), [])
+        if n == self.cmd:
+            if new & 0xF == self.CMD_RECORD:
+                seq = new >> 4 & 0xFFF
+                if nums and (seq - nums[-1]) % 4096 >= 2048:
+                    nums[:] = self.keep(nums, (nums[-1] - self.WINDOW + 1) % 4096) + [seq]
+                else:
+                    nums[:] = self.keep(nums, (seq - self.WINDOW + 1) % 4096) + [seq]
+            spr[self.cmd] = new & ~self.CMD_GO
+        elif n == self.reg:
+            self.sel = new
+            if new == self.READ:
+                base = (nums[-1] - self.WINDOW + 1) % 4096 if nums else 0
+                start = min(nums, key=lambda k: (k - base) % 4096) if nums else 0
+                bitmap = sum(1 << (k - start) % 4096 for k in self.keep(nums, start))
+                self.out = [bitmap >> 16 * i & 0xFFFF for i in range(4)] + [start]
+        elif n == self.data and self.sel == self.REG_LOW:
+            nums[:] = self.keep(nums, new & 0xFFF)
+
+    def read(self):
+        """The next word of a read after 0x8000 in 0x266."""
+        return self.out.pop(0) if self.out else 0
 
 
 def mac_header_len(mpdu):
@@ -415,6 +511,8 @@ class RxEngine:
         self.streaming = False      # the ucode let the frame stream (FIFOCTL1 bit 7)
         self.cut = None             # the bytes a cut frame kept
         self.hdr40 = None           # corerev 40+: the MAC header's length, until SPR 0x240 has it
+        self.addressed = False      # the frame's addresses in (addresses())
+        self.last = None            # the frame started last
         self.air_end = 0            # clock at which the last frame started ends on the air
         self.dropped_on_air = None  # a frame dropped before its last byte, which FRAMELEN still counts
         self.ctl_write = None       # the ucode's FIFOCTL1 writes since service(): (before, written)
@@ -502,11 +600,13 @@ class RxEngine:
 
     def start(self, start, f):
         self.frame, self.received, self.held, self.copied = f, 0, 0, 0
+        self.last = f
         self.dropped_on_air = None
         self.t_plcp = start + self._clock(f.plcp_us)
         self.t_end = self.air_end = start + self._clock(f.air())
         self.levels = self.levels & {COND_RX_FIFOBUSY}
         self.complete, self.marked, self.counted, self.push_due = False, 0, 0, None
+        self.addressed = False
         self.streaming, self.cut = False, None
         self.lost = 0
         self.pulsed, self.hold_until = False, None
@@ -565,6 +665,8 @@ class RxEngine:
                 STATUS_PLCP | STATUS_DATA
             if c.hw.corerev >= 40:
                 spr[SPR_RXE_HDR40] = 0
+            if c.hw.rx_auto_lookup:
+                spr[SPR_RXE_LOOKUP40_DONE] = spr.get(SPR_RXE_LOOKUP40_DONE, 0) & ~1
             if f.ra_match:
                 self.levels.add(COND_RX_RAMATCH)
             if f.bss_match:
@@ -596,7 +698,7 @@ class RxEngine:
                 spr[SPR_RXE_TSF] = c.tsf() & 0xFFFF
             if c.hw.corerev >= 40:
                 spr[SPR_RXE_COUNT40] = (spr.get(SPR_RXE_COUNT40, 0) + 1) & 0xFFFF
-            if f.behind or f.member or f.eof is not None:
+            if f.aggregate:
                 spr[SPR_RXE_NEXT] = (len(f.data) - PLCP_LEN) & 0x0FFF | (NEXT_EOF if f.eof else 0)
             if f.member:
                 self.log.append((c.clock, "member"))
@@ -623,10 +725,15 @@ class RxEngine:
                        else self.cut, n - self.framelen_short) - self.lost
         if framelen != spr.get(SPR_RXE_FRAMELEN):
             spr[SPR_RXE_FRAMELEN] = framelen
-        if c.hw.rx_next_len and not (f.behind or f.member or f.eof is not None) \
+            for k in c.hw.rx_len_sprs:
+                spr[k] = framelen
+        if c.hw.rx_next_len and not f.aggregate \
                 and spr.get(SPR_RXE_NEXT, NEXT_NONE) & NEXT_NONE \
                 and framelen >= min(n, PLCP_LEN + RX_GATE_HDR) and not self.complete:
             self.gate(f)
+        if not self.addressed and held - self.lost >= min(n, PLCP_LEN + RX_GATE_HDR):
+            self.addressed = True
+            self.addresses(f)
         self.copy(held - self.lost)
         if self.hdr40 is not None and held >= PLCP_LEN + self.hdr40:
             length, self.hdr40 = self.hdr40, None
@@ -636,7 +743,7 @@ class RxEngine:
             spr[SPR_RXE_STATUS] &= ~(STATUS_PLCP | STATUS_DATA)
         mark = spr.get(SPR_RXE_MARK, 0)
         kept = held - self.lost
-        count = self.counted = kept - PLCP_LEN if (f.behind or f.member) and kept > PLCP_LEN else framelen
+        count = self.counted = kept - PLCP_LEN if f.aggregate and kept > PLCP_LEN else framelen
         if mark != self.marked and count >= mark and not self.complete:
             self.marked = mark
             if mark:
@@ -653,11 +760,13 @@ class RxEngine:
             self.levels.add(COND_RX_COMPLETE)
             c.events.add(COND_RX_COMPLETE)
             c.napping = False
+            if c.hw.rx_fcs_held:
+                c.events.discard(COND_RX_FCS_GOOD)
             if f.fcs_ok and self.cut is None and not self.lost:
                 c.events.add(COND_RX_FCS_GOOD)
             if self.copy_done() and held == n:
                 spr[SPR_RXE_STATUS] = spr.get(SPR_RXE_STATUS, 0) | STATUS_COPIED
-            if f.behind or f.member or f.eof is not None:
+            if f.aggregate or c.hw.rx_next_len:
                 spr[SPR_RXE_NEXT] = (len(f.behind[0]) & 0x0FFF) if f.behind else NEXT_NONE
             self.log.append((c.clock, "complete"))
             self.ended = c.clock
@@ -671,10 +780,14 @@ class RxEngine:
                 self.deliver(hdr, pad)
 
     def phy_status(self, f):
-        """The PHY's six RX status words, as the ucode reads them."""
+        """The PHY's six RX status words, as the ucode reads them; with the
+        profile's Core.rx_rssi and the frame's power, those of rssi_status()."""
+        words = f.phyrxstat
+        if self.chip.hw.rx_rssi and f.dbm is not None and not any(words):
+            words = rssi_status(f)
         for n, v in zip((SPR_RXE_PHYRXSTAT0, SPR_RXE_PHYRXSTAT1,
                          SPR_RXE_PHYRXSTAT2, SPR_RXE_PHYRXSTAT3,
-                         SPR_RXE_PHYRXSTAT4, SPR_RXE_PHYRXSTAT5), f.phyrxstat):
+                         SPR_RXE_PHYRXSTAT4, SPR_RXE_PHYRXSTAT5), words):
             self.chip.m.spr[n] = v & 0xFFFF
 
     def copy_lead(self):
@@ -734,13 +847,22 @@ class RxEngine:
 
     def gate(self, f):
         """corerev 65 (Core.rx_next_len): the frame's MPDU header is in,
-        SPR 0x02B its length, and with Core.rx_ra_cond the condition of a
-        frame to the chip."""
+        SPR 0x02B its length."""
+        self.chip.m.spr[SPR_RXE_NEXT] = (len(f.data) - PLCP_LEN) & 0x0FFF
+
+    def addresses(self, f):
+        """An MPDU's three addresses are in, or all of it: the profile's SPRs
+        of them (Core.rx_addr_sprs) and with Core.rx_auto_lookup their
+        lookup, a control frame's too, which has no header for SPR 0x240."""
         c = self.chip
-        c.m.spr[SPR_RXE_NEXT] = (len(f.data) - PLCP_LEN) & 0x0FFF
-        if c.hw.rx_ra_cond is not None and len(f.data) >= PLCP_LEN + 10 and \
-                self.self_row(f.data[PLCP_LEN + 4:PLCP_LEN + 10]) is not None:
-            self.levels.add(c.hw.rx_ra_cond)
+        spr = c.m.spr
+        for k, sprs in enumerate(c.hw.rx_addr_sprs):
+            addr = f.data[PLCP_LEN + 4 + 6 * k:PLCP_LEN + 10 + 6 * k]
+            if len(addr) == 6:
+                for n, i in zip(sprs, range(0, 6, 2)):
+                    spr[n] = addr[i] | addr[i + 1] << 8
+        if c.hw.rx_auto_lookup:
+            self.lookup()
 
     def self_row(self, ra, rows=None):
         """The AMT's valid SELF row whose address is ra, or None."""
@@ -753,7 +875,10 @@ class RxEngine:
         """Command 1 in SPR 0x260 (corerev 40+): the ucode then waits for bit 0
         of SPR 0x271 and tests conditions 0x61..0x68. A hypothesis: an address
         lookup in the AMT, 0x61 the RA matching the SELF row (64-row table,
-        6-bit indices as the ucode extracts from SPR 0x274). Answered at once."""
+        6-bit indices as the ucode extracts from SPR 0x274), 0x62 the TA a
+        BSSID row, or with the profile's TA row in SPR 0x274 (Core.rx_lookup_idx)
+        any row (b67's station has its AP's with SELF's bit, 0x800E). Answered
+        at once."""
         c = self.chip
         spr = c.m.spr
         spr[SPR_RXE_LOOKUP40_DONE] = spr.get(SPR_RXE_LOOKUP40_DONE, 0) | 1
@@ -766,17 +891,31 @@ class RxEngine:
         hdr = f.data[PLCP_LEN:]
         ra, ta, a3 = hdr[4:10], hdr[10:16], hdr[16:22]
         rows = self.amt()
+        ra_shift, ta_shift = c.hw.rx_lookup_idx
         i = self.self_row(ra, rows)
         if i is not None:
             self.levels.add(COND_RX_RAMATCH40)
-            spr[SPR_RXE_LOOKUP40_IDX] = spr.get(SPR_RXE_LOOKUP40_IDX, 0) & 0xFF | i << 8
+            self.lookup_idx(ra_shift, i)
             self.log.append((c.clock, f"RA in AMT row {i:#x}"))
         bssids = {addr for addr, flags in rows
                   if flags & AMT_F_VALID and flags & AMT_F_BSSID == AMT_F_BSSID}
-        if ta in bssids:
-            self.levels.add(COND_RX_TABSS40)
+        if ta_shift is None:
+            if ta in bssids:
+                self.levels.add(COND_RX_TABSS40)
+        else:
+            for k, (addr, flags) in enumerate(rows):
+                if flags & AMT_F_VALID and addr == ta:
+                    self.levels.add(COND_RX_TABSS40)
+                    self.lookup_idx(ta_shift, k)
+                    self.log.append((c.clock, f"TA in AMT row {k:#x}"))
+                    break
         if len(a3) == 6 and (a3 in bssids or a3 == b"\xff" * 6):
             self.levels.add(COND_RX_A3BSS40)
+
+    def lookup_idx(self, shift, row):
+        spr = self.chip.m.spr
+        idx = spr.get(SPR_RXE_LOOKUP40_IDX, 0)
+        spr[SPR_RXE_LOOKUP40_IDX] = idx & ~(0xFF << shift) | row << shift
 
     def service(self):
         """Act on the ucode's writes of SPR_RXE_FIFOCTL1 and of the lookup
@@ -820,6 +959,8 @@ class RxEngine:
             if self.hdr_offset_moves:
                 # the chip: the push takes the header out of shared memory and the offset moves past it
                 spr[SPR_RXE_RXHDR_OFFSET] = (base + length) & 0xFFFF
+            if c.hw.rx_hdr_taken:
+                spr[SPR_RXE_RXHDR_LEN] = 0
             if self.complete:
                 self.deliver(hdr, bool(ctl & FIFOCTL1_PAD))
             elif self.push_at_end:
@@ -863,7 +1004,7 @@ class RxEngine:
     def deliver(self, hdr, pad):
         c = self.chip
         size = len(hdr) + len(self.frame.data)
-        if c.hw.corerev >= 40 and not c.m.spr.get(SPR_RXE_DMA40, 0) & DMA40_ON:
+        if c.hw.rx_dma_gate and not c.m.spr.get(SPR_RXE_DMA40, 0) & DMA40_ON:
             self.log.append((c.clock, "push, no RX DMA: SPR 0x290 bit 0 clear"))
         else:
             data = self.kept() if self.cut is None else self.frame.data[:self.cut]
@@ -880,11 +1021,15 @@ class RxEngine:
         spr[SPR_RXE_STATUS] = spr.get(SPR_RXE_STATUS, 0) & ~(STATUS_PLCP | STATUS_DATA)
         self.frame = None
         self.levels &= {COND_RX_FIFOBUSY}
+        if self.chip.hw.rx_end_level and not f.behind:
+            self.chip.events.discard(COND_RX_COMPLETE)
         if f.behind:
             # The next A-MPDU member, at the rate of the one before.
             # its FCS verdict is its own: the one before's falls (the BCM4352: bad
-            # members after good ones are told apart).
-            self.chip.events.discard(COND_RX_FCS_GOOD)
+            # members after good ones are told apart), with the profile's
+            # rx_fcs_held at the member's end.
+            if not self.chip.hw.rx_fcs_held:
+                self.chip.events.discard(COND_RX_FCS_GOOD)
             mpdu = f.behind[0]
             air = None if f.air_us is None else \
                 (f.air_us - f.plcp_us) * len(mpdu) / max(1, len(f.data) - PLCP_LEN)

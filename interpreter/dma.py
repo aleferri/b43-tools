@@ -229,6 +229,10 @@ class Dma:
             self.descriptor(ring.fifo, True, ring.seen, ctrl1, ctrl2, b"")
             ring.seen = ring.next(ring.seen, ctrl1)
 
+    def rx_fifo(self, header, data):
+        """The FIFO a frame the RXE pushed goes to."""
+        return 0
+
     def rx_frame(self, fifo, data, header=b""):
         """Put a frame, after its RX header, in FIFO's next receive buffer;
         False if there is none."""

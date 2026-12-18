@@ -44,7 +44,9 @@ of the address):
 With dma, the DMA engines (dma.py) at 0x200..0x2FF and the FIFOs' interrupt
 registers from 0x20 move frames between the host's rings, in the memory of
 set_host()'s host, and the TX FIFOs, and the ucode's pushes (rxe.py) to the
-receive ring of FIFO 0; GEN_IRQ_REASON then reads bit 15
+receive ring of FIFO 0; with the profile's dma_aqm those of dma65.py, its
+transmit and AQM engines per queue, the pushes to the FIFO it classifies
+them in. GEN_IRQ_REASON then reads bit 15
 (DMAINT) while a FIFO's interrupt is pending, and bit 29 (TFS) while a TX
 status is queued.
 Any other register reads back what was written; reads of it are counted.
@@ -75,7 +77,10 @@ condition is false. The TX and RX engines are models, not known semantics.
 
 nap stops the PSM, unless an event was raised since the ucode last tested it
 (the main loop tests the events in turn and naps at its end, so one raised
-during the pass would otherwise wait for the next wake-up), until a
+during the pass would otherwise wait for the next wake-up) or the receive
+engine holds a frame whose end has come (ucode65 naps before it tests the
+end, 0x0C33, which an RTS of 20 bytes has reached by then; its CTS is due
+SIFS after it), until a
 condition not raised when it stopped, a host write,
 a TX engine condition on its way, the expiry of a TSF general-purpose timer
 (GPT0..2: STAT bit 15 arms it for CNT ticks, or VAL if CNT is zero, at 8 MHz
@@ -103,6 +108,7 @@ import struct
 import buses
 import core
 import dma
+import dma65
 import psmlib
 import rxe
 import txe
@@ -369,11 +375,16 @@ class Chip:
         self.watched |= set(self.txe.WATCHED)
         self.watched |= {rxe.SPR_RXE_FIFOCTL1, rxe.SPR_RXE_LOOKUP40, rxe.SPR_RXE_MARK}
         self.crypto = None              # crypto.CryptoEngine, opt-in: enable_crypto()
+        self.rxba = rxe.BlockAckRecord(self.rxe, hw.rx_ba_sprs) if hw.rx_ba_sprs else None
         self.access_us = access_us
         self.event = event
         self.radio_read_flag = radio_read_flag
-        self.dma = dma.Dma(None, dma_fifos, self.txe.tx_frame, self.dma_descriptor) \
-            if dma_fifos else None
+        if not dma_fifos:
+            self.dma = None
+        elif hw.dma_aqm:
+            self.dma = dma65.Dma65(None, self.txe.tx_frame, self.dma_descriptor)
+        else:
+            self.dma = dma.Dma(None, dma_fifos, self.txe.tx_frame, self.dma_descriptor)
         self.reported = 0               # frames of txe.sent given to event
         self.delivered = 0              # pushes of rxe.fifo given to the DMA
 
@@ -400,7 +411,8 @@ class Chip:
         while self.dma is not None and self.delivered < len(pushed):
             p = pushed[self.delivered]
             self.delivered += 1
-            self.dma.rx_frame(0, bytes(2 if p.pad else 0) + p.data, p.rxhdr)
+            data = bytes(2 if p.pad else 0) + p.data
+            self.dma.rx_frame(self.dma.rx_fifo(p.rxhdr, data), data, p.rxhdr)
 
     def hw_irq(self):
         """The GEN_IRQ_REASON bits the hardware outside the ucode holds."""
@@ -422,6 +434,8 @@ class Chip:
           f"pc {self.m.pc:#06x}, {self.steps} steps, TSF {self.tsf() if self.mhz else 0} us"
           f"{', napping' if self.napping else ''}\n")
         w(f"UCODEREV {self.m.shm[0]:#06x} PATCH {self.m.shm[1]:#06x}\n")
+        w(f"SPR_BRC {self.m.spr.get(SPR_BRC, 0):#06x}, conditions held "
+          f"{' '.join(f'{self.cond_out.get(c, c):#04x}' for c in sorted(self.held())) or '-'}\n")
         w(f"MACCONTROL {self.macctl:#010x}, GEN_IRQ_REASON {self.irq_reason():#010x}, "
           f"TX frames queued {sum(len(q) for q in self.txe.fifos)}, sent {len(self.txe.sent)}, "
           f"statuses queued {len(self.txe.txs)}, lost {self.txe.txs.lost}\n")
@@ -1027,6 +1041,8 @@ class Chip:
                 self.txe.writes.append((n, new))
         if self.crypto is not None and kind == "spr" and n in self.crypto.watched:
             self.crypto.written(n, old, new)
+        if self.rxba is not None and kind == "spr" and n in self.rxba.watched:
+            self.rxba.written(n, old, new)
         if self.recording:
             self.recorder.store(loc, old, new)
         if final != old:
@@ -1062,6 +1078,8 @@ class Chip:
         if SPR_RNG in sprs:
             self.rng = self.rng >> 1 ^ (RNG_TAPS if self.rng & 1 else 0)
             self.m.spr[SPR_RNG] = self.rng
+        if self.rxba is not None and self.rxba.data in sprs:
+            self.m.spr[self.rxba.data] = self.rxba.read()
         taint = self.time_taint
         tracked = reads_tsf or taint
         if tracked:
@@ -1167,6 +1185,8 @@ class Chip:
         self.stamp_events()
         if any(self.raised_at[e] >= self.tested_at.get(e, -1) for e in self.events):
             return          # an event raised since the ucode last tested it
+        if rxe.COND_RX_COMPLETE in self.rxe.levels:
+            return
         self.napping = True
         self.nap_events = frozenset(self.events | self.rxe.levels)
         max_nap = self.m.spr.get(SPR_MAX_NAP, 0)
