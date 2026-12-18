@@ -946,6 +946,26 @@ class TxEngine65(TxEngine40):
     AQM = AQM65
     BMC = None
 
+    def __init__(self, chip):
+        super().__init__(chip)
+        self.copied = [False] * FIFOS   # a copy of the head frame, none handed over
+
+    def copy(self, fifo, start, count, addr, value):
+        if fifo is not None and fifo < FIFOS and not self.fetched[fifo]:
+            self.copied[fifo] = True
+        super().copy(fifo, start, count, addr, value)
+
+    def aqm_update(self, fifo, consume):
+        """A frame the ucode drops after its header's copy (its status
+        written, ucode65 0x0499..0x04A2, 0x08C8) leaves at Consume though
+        never handed over."""
+        if consume:
+            if not self.fetched[fifo] and self.copied[fifo] and self.fifos[fifo]:
+                self.fetched[fifo] = 1
+                self.marked[fifo] = {0}
+            self.copied[fifo] = False
+        super().aqm_update(fifo, consume)
+
     def due(self, sel):
         if sel == COND_TX_DONE:
             spr = self.chip.m.spr
