@@ -280,6 +280,8 @@ class PSM:
     instructions of their own (call/return), hw_checked() names the forms
     measured on their hardware.
     """
+    OFFSET0 = SPR_OFFSET0       # the SPR of off0, off1..off6 after it
+
     def __init__(self, prog: list[Instr], shm_size=0x4000):
         self.prog = prog
         self.shm = [0] * shm_size
@@ -321,7 +323,7 @@ class PSM:
         if op.kind == 'mem':
             return self.shm[op.value & (len(self.shm) - 1)]
         if op.kind == 'imem':
-            idx = self.spr.get(SPR_OFFSET0 + op.idxreg, 0)
+            idx = self.spr.get(self.OFFSET0 + op.idxreg, 0)
             return self.shm[(op.offset + idx) & (len(self.shm) - 1)]
         raise ValueError(f"unreadable operand: {op}")
 
@@ -341,7 +343,7 @@ class PSM:
         if op.kind == 'mem':
             return ('shm', op.value & (len(self.shm) - 1))
         if op.kind == 'imem':
-            idx = self.spr.get(SPR_OFFSET0 + op.idxreg, 0)
+            idx = self.spr.get(self.OFFSET0 + op.idxreg, 0)
             return ('shm', (op.offset + idx) & (len(self.shm) - 1))
         raise ValueError(f"unwritable operand: {op}")
 

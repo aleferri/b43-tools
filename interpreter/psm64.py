@@ -26,6 +26,12 @@ HIGH CONFIDENCE (from where the blobs use them):
     address. How they encode the command in the SPR is not known: the
     profile's (core.py, CMD64) is this interpreter's.
 
+  - The offset registers of [imm,offN] operands are SPRs 0x350.., not
+    arch15's 0x060..: the TX path sets SPR 0x350 to the shared memory word
+    it copies a TX header to, less 0x18 (0x01AB, 0x01B9), then reads the
+    header's chanspec as [0x1B,off0] (0x0389) and compares it with the
+    channel's; SPR 0x060..0x062 it tests as flags (0x0001..0x0003).
+
 Inference: 0x002 (twice in ucode65, operands r0, r0, 0) is a nap, as
 arch15's 0x001: one starts the main loop (0x003B), where a wake-up from the
 hardware is what the loop waits for.
@@ -50,6 +56,7 @@ OPCODES = {**{0x090 + n: 0x0D0 + n for n in range(0xE)},
 OPCODE_SHIFT = 39
 OPCODE_MASK = 0xFFF
 BUS_OPCODES = (0x102, 0x103)
+OFFSET0 = 0x350
 NAP64 = 0x002
 BUS_WRITE = 0x20
 
@@ -73,6 +80,7 @@ def load_program(path: str):
 class PSM(psm15.PSM):
     """`buses` are the profile's (core.IndirectBus), which vchip sets."""
     ISA_MNEMS = psm15.PSM.ISA_MNEMS | {"bus"}
+    OFFSET0 = OFFSET0
     buses = ()
 
     def execute_isa(self, instr):

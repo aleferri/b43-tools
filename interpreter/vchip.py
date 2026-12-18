@@ -913,7 +913,7 @@ class Chip:
                 words.append(op.value - SPR_TSF_WORD0)
                 continue
             if op.kind == "imem":
-                word = taint.get(("spr", psmlib.SPR_OFFSET0 + op.idxreg))
+                word = taint.get(("spr", m.OFFSET0 + op.idxreg))
                 if word is not None:
                     self.time_decided[word] = self.steps
             word = taint.get(m.location(op))
