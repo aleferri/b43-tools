@@ -127,6 +127,7 @@ TXH_MAC_ACK = 0x01              # b43_txhdr mac_ctl: an immediate ACK wanted (pr
 SPR_TXE0_PHY_CTL = 0x086        # the PHY control word the frame goes out with (phyctl.py)
 PHY_CTL_ENC, PHY_CTL_SHORTPRMBL = 0x0003, 0x0010    # b43's B43_TXH_PHY_ENC, _SHORTPRMBL
 ENC_CCK, ENC_OFDM, ENC_HT = 0, 1, 2
+PLCP_LEN = 6                    # the PLCP bytes before an entry of sent's PSDU
 OFDM_MBPS = {0xB: 6, 0xF: 9, 0xA: 12, 0xE: 18, 0x9: 24, 0xD: 36, 0x8: 48, 0xC: 54}
 CCK_SIGNAL = (0x0A, 0x14, 0x37, 0x6E)   # 1, 2, 5.5, 11 Mb/s
 HT_BITS = (26, 52, 78, 104, 156, 208, 234, 260)   # data bits per symbol, MCS 0..7, 20 MHz
@@ -141,7 +142,7 @@ COND_RX_RSPTMOUT = 0x23
 
 def air_us(plcp, phy_ctl):
     """(preamble, whole) air time in microseconds of a frame from its PLCP
-    (b43_generate_plcp_hdr(), the HT-SIG of rxframe.htsig()) and the
+    (b43_generate_plcp_hdr(), the HT-SIG of htsig()) and the
     encoding of its PHY control word, or None if they do not give it."""
     enc = phy_ctl & PHY_CTL_ENC
     if enc == ENC_OFDM:
@@ -159,6 +160,37 @@ def air_us(plcp, phy_ctl):
         pre = 20 + 8 + 4 + 4 * HT_LTFS[streams]
         return pre, pre + 4 * -(-(22 + 8 * length) // (HT_BITS[mcs % 8] * streams))
     return None
+
+
+def htsig_crc(bits):
+    """HT-SIG's CRC-8 (x^8 + x^2 + x + 1, ones in, complemented out)."""
+    c = [1] * 8
+    for b in bits:
+        fb = b ^ c[7]
+        c = [fb, c[0] ^ fb, c[1] ^ fb] + c[2:7]
+    return [1 - x for x in reversed(c)]
+
+
+def htsig(mcs, length, sig2=0x06, bw40=False):
+    """The six PLCP bytes of an HT frame as b43 sees them: HT-SIG1 (MCS,
+    20 or 40 MHz, length), HT-SIG2's first byte (0x06, or 0x0E with the
+    aggregation bit, bit 7 the short GI), its CRC over the 34 bits before
+    it, the tail. Checked at 20 MHz against the copies of the RT-AC56U's
+    BCM43217."""
+    b = [mcs & 0x7F | (0x80 if bw40 else 0), length & 0xFF, length >> 8 & 0xFF, sig2]
+    bits = [(x >> i) & 1 for x in b for i in range(8)] + [0, 0]
+    rest = [0, 0] + htsig_crc(bits) + [0] * 6
+    return bytes(b + [sum(v << i for i, v in enumerate(rest[:8])),
+                      sum(v << i for i, v in enumerate(rest[8:]))])
+
+
+def ampdu_delimiter(length):
+    """An A-MPDU's delimiter before an MPDU of length bytes: the length's
+    low 12 bits in 15:4 and its next two in 3:2, the CRC-8 of HT-SIG's
+    polynomial over those 16 bits, the signature."""
+    word = (length & 0xFFF) << 4 | (length >> 12 & 3) << 2
+    crc = htsig_crc([word >> i & 1 for i in range(16)])
+    return struct.pack("<HBB", word, sum(b << i for i, b in enumerate(crc)), AMPDU_DELIM_SIG)
 
 
 @dataclass
@@ -433,6 +465,18 @@ class TxEngine:
                 word = word & ~mask | spr.get(SPR_TME_VAL0 + n, 0) & mask
                 out[2 * n:2 * n + 2] = word.to_bytes(2, "little")
         return bytes(out)
+
+    def psdu(self, data):
+        """The PLCP and PSDU of an entry of sent: the FCS, which the PHY
+        appends, after its MPDU."""
+        mpdu = bytes(data[PLCP_LEN:])
+        return bytes(data[:PLCP_LEN]) + mpdu + zlib.crc32(mpdu).to_bytes(4, "little")
+
+    def phy_ctl(self):
+        """The PHY control word of the frame going out, None where its
+        encoding is not known (corerev 40+)."""
+        c = self.chip
+        return c.m.spr.get(SPR_TXE0_PHY_CTL) if c.hw.corerev < 40 else None
 
     def on_air(self, fifo, chunk):
         """chunk handed to the PHY now: into sent, with the clock it goes on
@@ -950,6 +994,7 @@ AQM65_WINDOW = 0x3F00
 TXE65_COPY_GO = 0x8000
 SPR_TXE65_RATE = 0x351          # the TX header's rate block being sent (0x02CC..0x02D4)
 AMPDU_DELIM_SIG = 0x4E
+HTSIG1_BW40, HTSIG2_AGGREGATE = 0x80, 0x08
 WATCHED65 = WATCHED40 + (SPR_TXE65_FIFO, SPR_BMC65, SPR_TXE65_COPY, SPR_TXE65_RELEASE,
                          SPR_TXE65_FIFOS)
 # The AQM's SPRs as ucode65 uses them: the block ack bitmap it writes before
@@ -986,6 +1031,7 @@ class TxEngine65(TxEngine40):
     def __init__(self, chip):
         super().__init__(chip)
         self.copied = [False] * FIFOS   # a copy of the head frame, none handed over
+        self.on_ppdu, self.on_ppdu_phy = None, None   # the PPDU going out, its PHY control word
         self.agg_mpdus = 0              # the MPDUs of the last hand-over
         self.mpdus_sent = 0             # and those of them sent
 
@@ -1011,7 +1057,7 @@ class TxEngine65(TxEngine40):
     def ppdu(self, frames):
         """The PLCP of the rate the ucode sends at (its PHY control word in
         SPR_TXE0_PHY_CTL, the rate block at SPR 0x351), the PSDU of frames
-        (an A-MPDU, its delimiters' CRC left 0, for MPDUs of a block ack
+        (an A-MPDU for MPDUs of a block ack
         session, else the MPDU) and where each MPDU ends in it. With an
         HT-SIG the length is the PSDU's; a VHT-SIG has none, and air() no
         time for it."""
@@ -1021,21 +1067,30 @@ class TxEngine65(TxEngine40):
                                   for i in range(3)))
         mpdus = [f[AC_TXH_LEN:] for f in frames]
         mpdus = [m + struct.pack("<I", zlib.crc32(m)) for m in mpdus]
+        aggregate = bool(frames[0][6] & AC_MAC_AMPDU)
         psdu, ends = b"", []
-        if not frames[0][6] & AC_MAC_AMPDU:
+        if not aggregate:
             psdu, ends = mpdus[0], [len(mpdus[0])]
-        for m in mpdus if frames[0][6] & AC_MAC_AMPDU else ():
-            psdu += bytes(-len(psdu) % 4) + struct.pack(
-                "<HBB", (len(m) & 0xFFF) << 4 | (len(m) >> 12 & 3) << 2, 0, AMPDU_DELIM_SIG) + m
+        for m in mpdus if aggregate else ():
+            psdu += bytes(-len(psdu) % 4) + ampdu_delimiter(len(m)) + m
             ends.append(len(psdu))
-        return self.plcp_len(plcp, len(psdu)), psdu, ends
+        return self.plcp_len(plcp, len(psdu), aggregate), psdu, ends
 
-    def plcp_len(self, plcp, length):
-        """plcp with length in its HT-SIG, as it is with another encoding."""
-        out = bytearray(plcp)
-        if self.chip.m.spr.get(SPR_TXE0_PHY_CTL, 0) & PHY_CTL_ENC == ENC_HT:
-            out[1:3] = length.to_bytes(2, "little")
-        return bytes(out)
+    def plcp_len(self, plcp, length, aggregate=False):
+        """plcp as the PHY sends it: an HT-SIG with length, the aggregation
+        bit, its CRC and tail, which the TX header has not; as it is with
+        another encoding."""
+        if self.chip.m.spr.get(SPR_TXE0_PHY_CTL, 0) & PHY_CTL_ENC != ENC_HT:
+            return bytes(plcp)
+        return htsig(plcp[0] & 0x7F, length, plcp[3] | (HTSIG2_AGGREGATE if aggregate else 0),
+                     bool(plcp[0] & HTSIG1_BW40))
+
+    def psdu(self, data):
+        """sent holds the PSDU whole."""
+        return bytes(data)
+
+    def phy_ctl(self):
+        return self.on_ppdu_phy
 
     def launch(self, chunk, from_fifo):
         """The MPDUs of the frame handed over last, each started by its own
@@ -1052,6 +1107,7 @@ class TxEngine65(TxEngine40):
         frames = q[first:first + self.agg_mpdus]
         if k == 0:
             self.on_ppdu = self.ppdu(frames)
+            self.on_ppdu_phy = c.m.spr.get(SPR_TXE0_PHY_CTL, 0)
             self.ppdu_start = c.clock + self.hold()
             plcp, psdu, _ends = self.on_ppdu
             self.sent.append((self.ppdu_start, self.cur, plcp + psdu,

@@ -38,17 +38,16 @@ for them through BAR0 and answers there, every access at the guest's
 virtual time, so that they reach the guest at the same point in every run.
 
 What reaches the PHY from a FIFO or template RAM has no FCS, which the PLCP
-counts (b43 and wl never write one): the TX engine appends it here. A frame
+counts (b43 and wl never write one): the TX engine's psdu() appends it,
+where sent does not hold the PSDU whole (corerev 65's A-MPDUs). A frame
 goes on the air when the TX engine launches it (txe.py's on_air()), as it
 is then; its MPDU is final only once its preamble is out and it streams
 (`sent`), the template modifications applied, and goes to the air again.
 """
 
 import socket
-import zlib
 
 import rxe
-import txe
 
 MBOX_SEQ, MBOX_DATA, MBOX_ACK, MBOX_DONE, MBOX_OUT = 0x3F40, 0x3F44, 0x3F48, 0x3F4C, 0x3F50
 RCM_CTL, RCM_DATA = 0x420, 0x422
@@ -255,16 +254,12 @@ class AirPort:
         if early is None:
             self.report(clock, data)
         else:
-            self.send(f"U {self.ns(clock)} {'=' if early == data else self.psdu(data).hex()}")
-
-    @staticmethod
-    def psdu(data):
-        mpdu = bytes(data[PLCP_LEN:])
-        return bytes(data[:PLCP_LEN]) + mpdu + zlib.crc32(mpdu).to_bytes(4, "little")
+            self.send(f"U {self.ns(clock)} "
+                      f"{'=' if early == data else self.chip.txe.psdu(data).hex()}")
 
     def report(self, clock, data, final=True):
         c = self.chip
-        phy = c.m.spr.get(txe.SPR_TXE0_PHY_CTL) if c.hw.corerev < 40 else None
+        phy = c.txe.phy_ctl()
         end = clock + c.txe.done_steps(data)
         self.send(f"X {self.ns(clock)} {self.ns(end)} {'-' if phy is None else f'{phy:x}'} "
-                  f"{int(final)} {self.psdu(data).hex()}")
+                  f"{int(final)} {c.txe.psdu(data).hex()}")

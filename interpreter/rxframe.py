@@ -38,6 +38,7 @@ import core
 import fwmatrix
 import rxe
 import vchip
+from txe import htsig
 
 # brcmsmac's struct macstat, from SHM word 0x70: the counters the ucode moves.
 MACSTAT = ("txallfrm txrtsfrm txctsfrm txackfrm txdnlfrm txbcnfrm " + "txfunfl " * 8 +
@@ -83,28 +84,6 @@ def frame(fc, length, ra, fcs_ok):
     mpdu += struct.pack("<I", fcs)
     plcp = struct.pack("<I", 0xB | len(mpdu) << 5) + b"\0\0"
     return plcp + mpdu
-
-
-def htsig_crc(bits):
-    """HT-SIG's CRC-8 (x^8 + x^2 + x + 1, ones in, complemented out)."""
-    c = [1] * 8
-    for b in bits:
-        fb = b ^ c[7]
-        c = [fb, c[0] ^ fb, c[1] ^ fb] + c[2:7]
-    return [1 - x for x in reversed(c)]
-
-
-def htsig(mcs, length, sig2=0x06, bw40=False):
-    """The six PLCP bytes of an HT frame as b43 sees them: HT-SIG1 (MCS,
-    20 or 40 MHz, length), HT-SIG2's first byte (0x06, or 0x0E with the
-    aggregation bit, bit 7 the short GI), its CRC over the 34 bits before
-    it, the tail. Checked at 20 MHz against the copies of the RT-AC56U's
-    BCM43217."""
-    b = [mcs & 0x7F | (0x80 if bw40 else 0), length & 0xFF, length >> 8 & 0xFF, sig2]
-    bits = [(x >> i) & 1 for x in b for i in range(8)] + [0, 0]
-    rest = [0, 0] + htsig_crc(bits) + [0] * 6
-    return bytes(b + [sum(v << i for i, v in enumerate(rest[:8])),
-                      sum(v << i for i, v in enumerate(rest[8:]))])
 
 
 def ampdu(fc, length, ra, n, mcs=7):
