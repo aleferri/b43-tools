@@ -81,6 +81,11 @@ PHY_VER, MACCONTROL = 0x3E0, 0x120
 # The bit the driver sets in the radio's address to read it, by PHY type:
 # brcmsmac's RADIO_2064_READ_OFF on the LCN, the HP 2230's capture on the LCN40.
 RADIO_READ_FLAG = {0x08: 0x200, 0x0A: 0x200}
+# The N-PHY's: 0x200 on its radio 0x2057 (rev 7 on), 0x100 before (b43's
+# b43_nphy_op_radio_read())
+NPHY_RADIO_READ_FLAG = (0x100, 0x200)
+# An N-PHY past rev 15 reports type 9, its rev less 16 (the BCM43217's 0x9901)
+PHY_TYPE_LCNXN = 0x09
 TX_ENGINE = (20, 10, 30)        # vchip's TX engine delays, as vchipd's tests
 NAP_US = 100.0
 DMA_FIFOS = 6
@@ -147,8 +152,12 @@ def make_board(args, fallback):
     if args.d11 is None:
         return b
     phy_ver = first_read(fallback, PHY_VER, 16)
-    phy_type = phy_ver >> 8 & 0xF
+    phy_type, phy_rev = phy_ver >> 8 & 0xF, phy_ver & 0xFF
+    if phy_type == PHY_TYPE_LCNXN:
+        phy_type, phy_rev = 0x04, phy_rev + 16
     read_flag = RADIO_READ_FLAG.get(phy_type, 0)
+    if phy_type == 0x04:
+        read_flag = NPHY_RADIO_READ_FLAG[phy_rev >= 7]
     phy = devices.calibrated(lambda: devices.phy_device(phy_type, phy_regs),
                              fallback.port_accesses("phy"))
     radio = devices.calibrated(lambda: devices.radio_device(radio_id, radio_regs),
