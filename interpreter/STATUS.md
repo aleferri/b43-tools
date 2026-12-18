@@ -176,6 +176,27 @@ What the ucode of these revisions showed:
   to COND_TX_DONE.
 
 
+Core revision 65
+----------------
+
+The BCM4366c0's ucode65 (1128.13905, b67-fwcutter's of the FASTGate's
+image) is arch15 but for opcodes (psm64.py): its two-operand jumps and its
+add and sub families 0x40 under arch15's, two new instructions that start a
+PHY or radio transaction, and a nap at 0x002 (an inference). core.py's
+profile from corerev 64 is corerev 42's with those, its buses (SPR 0x02F
+and 0x034, bit 15 busy, data SPRs 0x019 and 0x031) and the enable's
+condition, 0x38.
+
+`fwmatrix.py` with ac33initvals65: the boot reaches the main loop with
+UCODEREV 0x0468.13905 and the IRQ 0x1 of the suspend; enabled, the IRQs 0x2
+and 0x20, no beacon in 393 ms (the TX path of rev 65 is not modelled).
+
+In the dongle (`dongled.py --efw ... --psm 65`, efwpsm.py) the firmware
+uploads the ucode, which runs: the firmware reads its revision, its MAC
+suspends and resumes, `WLC_UP` ends and a scan posts its probe requests.
+The PHY's and the radio's reads come from efw-full where the capture shows
+the hardware's values: past it the PHY's RX IQ estimate stays in progress.
+
 Hardware read from the ucode
 ----------------------------
 
@@ -225,6 +246,11 @@ Hardware read from the ucode
 
 Not modelled, or not known
 --------------------------
+
+- Of corerev 65: the TX and RX paths (AQM, the receive FIFOs, the RX
+  header the ucode writes), INFRA's and AP's conditions, opcodes 0x070,
+  0x071, 0x082, 0x0B0 and 0x0B1, how the bus instructions encode their
+  command.
 
 - The radio's registers read as written, else 0.
 - PHY tables have no width: an entry is the low data register with the high

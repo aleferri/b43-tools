@@ -298,6 +298,7 @@ class Chip:
         self.recorder = recorder or Recorder()
         self.recording = type(self.recorder) is not Recorder
         self.m = hw.isa.PSM(prog)
+        self.m.buses = hw.buses
         self.m.stall_threshold = float("inf")
         self.m.observer = self.observe
         self.m.on_eoi = self.eoi

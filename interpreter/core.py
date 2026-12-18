@@ -35,6 +35,7 @@ marked as assumed. read_from also lists the revisions whose ucode, from wl
 from dataclasses import dataclass, replace
 import psm5
 import psm15
+import psm64
 
 
 @dataclass(frozen=True)
@@ -166,6 +167,10 @@ class Crypto:
 # 0x3D and not 0x3E (a station); ucode42 patches the TIM only with 0x3D
 # (0x0415), ucode30_mimo and ucode11 alike.
 MACCTL_CONDS = ((0x24, 0x00000001), (0x3D, 0x00020000), (0x3E, 0x00040000))
+# ucode65's main loop goes to its suspend (0x0EB7, the IRQ 0x1 after it)
+# while 0x38 is false (0x0041), and waits there until it is true (0x0EC2):
+# the enable. INFRA's and AP's are not known.
+MACCTL_CONDS64 = ((0x38, 0x00000001),)
 
 
 @dataclass(frozen=True)
@@ -193,6 +198,13 @@ CMD_D11 = BusCommand(read=0x1000, write=0x2000, busy=0x4000, addr_mask=0x0FFF)
 CMD_GO = BusCommand(read=0x6000, write=0x4000, busy=0x4000, addr_mask=0x1FFF)
 
 PHY_D11 = IndirectBus("phy", 0x018, (0x019,), CMD_D11)
+# From corerev 64 the ucode starts a transaction with an instruction of its
+# own (psm64.py's "bus"), into SPR 0x02F for the PHY and 0x034 for the radio,
+# and waits on bit 15. How the instruction encodes it is not known: this is
+# the interpreter's, the register in the low 13 bits.
+CMD64 = BusCommand(read=0xC000, write=0xA000, busy=0x8000, addr_mask=0x1FFF)
+PHY64 = IndirectBus("phy", 0x02F, (0x019,), CMD64)
+RADIO64 = IndirectBus("radio", 0x034, (0x031,), CMD64)
 PHY_GO = IndirectBus("phy", 0x018, (0x019,), CMD_GO)
 # From corerev 24 (STATUS.md).
 RADIO = IndirectBus("radio", 0x030, (0x031,), CMD_D11)
@@ -287,10 +299,17 @@ _PROFILES = (
                     four_wire=FOUR_WIRE, host_regs=(XMTFIFOCMD_RESET,))),
     ((24, 25), replace(CORE24, crypto=CRYPTO24)),
     ((26, 39), CORE24),
-    ((40, None), Core(corerev=42, isa=psm15, buses=(PHY_GO, RADIO, TEMPLATE40),
+    ((40, 63), Core(corerev=42, isa=psm15, buses=(PHY_GO, RADIO, TEMPLATE40),
+                    handshakes=(CORECTL, ADDR_CMD), tx_go=TX_SERIAL,
+                    read_from=(40, 41, 42, 43, 46, 49), crypto=CRYPTO40,
+                    host_regs=(XMTFIFOCMD_BUSY, AGGFIFODATA0_GO))),
+    # corerev 42's but for the instruction set, the buses and the enable's
+    # condition: nothing else of it read yet
+    ((64, None), Core(corerev=65, isa=psm64, buses=(PHY64, RADIO64, TEMPLATE40),
                       handshakes=(CORECTL, ADDR_CMD), tx_go=TX_SERIAL,
-                      read_from=(40, 41, 42, 43, 46, 49), crypto=CRYPTO40,
-                      host_regs=(XMTFIFOCMD_BUSY, AGGFIFODATA0_GO))),
+                      read_from=(), crypto=CRYPTO40,
+                      host_regs=(XMTFIFOCMD_BUSY, AGGFIFODATA0_GO),
+                      macctl_conds=MACCTL_CONDS64)),
 )
 
 
