@@ -564,7 +564,7 @@ class RxEngine:
                 spr[SPR_RXE_TSF] = c.tsf() & 0xFFFF
             if c.hw.corerev >= 40:
                 spr[SPR_RXE_COUNT40] = (spr.get(SPR_RXE_COUNT40, 0) + 1) & 0xFFFF
-            if f.behind or f.member or f.eof is not None:
+            if f.behind or f.member or f.eof is not None or c.hw.rx_next_len:
                 spr[SPR_RXE_NEXT] = (len(f.data) - PLCP_LEN) & 0x0FFF | (NEXT_EOF if f.eof else 0)
             if f.member:
                 self.log.append((c.clock, "member"))
