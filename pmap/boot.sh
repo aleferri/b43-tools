@@ -14,6 +14,7 @@
 # IOC, VAR, JOIN and TX are the guest's (build-guest.sh): with --ap, JOIN=b43test
 # TX=10.0.0.1,20,1472 has wl join boardd.py's AP and send it data.
 # BOARDX replaces boardx.py, with its options (noisex.py).
+# GUEST_ENV adds KEY=VALUE words to the guest's environment (build-guest-b43.sh's).
 # PCIE=1 puts the board behind a PCI Express root port of a q35 machine
 # (bcm-board then has its PCI Express capability), for bcma's drivers.
 #
@@ -57,7 +58,7 @@ fi
 timeout "${TIMEOUT:-300}" $QEMU -L "$BIOS" -M $MACHINE -m 512 -nographic -vga none \
 	-nic none -no-reboot -icount shift=0,sleep=off \
 	-kernel "$GUEST/vmlinuz" -initrd "$GUEST/initrd.gz" \
-	-append "console=ttyS0 panic=-1 loglevel=4 nokaslr page_alloc.shuffle=0 randomize_kstack_offset=off WAIT=${WAIT:-5} SCAN=${SCAN:-0}${MPC:+ MPC=$MPC}${IOC:+ IOC=$IOC}${VAR:+ VAR=$VAR}${JOIN:+ JOIN=$JOIN}${TX:+ TX=$TX}" \
+	-append "console=ttyS0 panic=-1 loglevel=4 nokaslr page_alloc.shuffle=0 randomize_kstack_offset=off WAIT=${WAIT:-5} SCAN=${SCAN:-0}${MPC:+ MPC=$MPC}${IOC:+ IOC=$IOC}${VAR:+ VAR=$VAR}${JOIN:+ JOIN=$JOIN}${TX:+ TX=$TX}${GUEST_ENV:+ $GUEST_ENV}" \
 	$BUS -device "bcm-board,socket=$SOCK,bar-size=$BAR,$DEVICE$AT" \
 	>"$DIR/console.log" 2>&1 || true
 wait
