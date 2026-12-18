@@ -43,16 +43,19 @@ BAR0 0x2000. With --chip the board has that chip's backplane (backplane.py):
 its EROM, ChipCommon and PMU, wrappers and PCIe core, its memories (--rom:
 the ROM's contents), the chip's host core, PCIe generation and D11 where the
 options give none and the chip has one, and the PHY and radio registers the
-chip gives (backplane.CHIPS). With --station a station
+chip gives (backplane.CHIPS), or with --bus those of a bus file
+(busfile.py). With --station a station
 (station.py) joins the driver's AP on the virtual chip and uploads to it;
-with --ap an AP (accesspoint.py) answers the driver's station. With
+with --ap an AP (accesspoint.py) answers the driver's station; with --air
+the chip is a node on Revèrbd's air (airport.py). With
 --ssb-ids an SSB chip's cores identify themselves and reset (ssbagent.py).
 
     boardd.py --socket PATH (--trace MMIOTRACE | --dump BPDUMP [--rom FILE])
-              [--chip NAME] [--host-core ADDR]
+              [--chip NAME | --bus FILE] [--host-core ADDR]
               [--bar-size N] [--pcie-gen 1|2] [--d11 ADDR --corerev N]
               [--station MARK [--station-mcs N --station-bw 20|40 ...]]
               [--ap [--ap-ssid SSID --ap-wmm [TXOPS] --ap-brcm FLAGS ...]]
+              [--air SOCKET --node NAME]
               [--report FILE]
 """
 
@@ -62,9 +65,11 @@ import socket
 import sys
 
 import accesspoint
+import airport
 import backplane
 import board
 import bpdump
+import busfile
 import core
 import devices
 import replay
@@ -119,6 +124,8 @@ def make_board(args, fallback):
     its PHY and radio answering the host from the capture for what they do
     not model."""
     radio_id, radio_regs, phy_regs = None, None, None
+    if args.bus is not None:
+        busfile.apply(args, busfile.load(args.bus))
     if args.chip is not None:
         chip = backplane.CHIPS[args.chip]
         radio_id, radio_regs = chip.get("radio", (None, None))
@@ -174,6 +181,8 @@ def make_board(args, fallback):
                         ppdus=args.station_ppdus, members=args.station_members).attach(b)
     if args.ssb_ids:
         ssbagent.wrap(b.cores, args.ssb_ids)
+    if args.air:
+        airport.AirPort(chip, args.air, args.node, b.event, board=b)
     if args.ap:
         accesspoint.AccessPoint(chip, args.ap_bssid, args.ap_ssid.encode(), args.ap_channel,
                                 b.event, wmm=args.ap_wmm, brcm=args.ap_brcm)
@@ -183,6 +192,9 @@ def make_board(args, fallback):
 def add_options(ap):
     ap.add_argument("--chip", choices=sorted(backplane.CHIPS),
                     help="model the chip's backplane")
+    ap.add_argument("--bus", metavar="FILE",
+                    help="the chip's backplane from a bus file (busfile.py), in place of "
+                    "--chip, or of --ssb-ids for an SSB chip")
     ap.add_argument("--rom", help="with --chip: the contents of the chip's ROM")
     ap.add_argument("--host-core", type=lambda x: int(x, 0))
     ap.add_argument("--bar-size", type=lambda x: int(x, 0), default=0x4000)
@@ -225,6 +237,10 @@ def add_options(ap):
                     type=lambda x: [int(v, 0) for v in x.split(",")],
                     help="an SSB chip's cores answer these IDHIGH, from the first "
                     "core's address on (ssbagent.py)")
+    ap.add_argument("--air", metavar="SOCKET",
+                    help="with --d11: the chip transmits and receives on Revèrbd's air "
+                    "(airport.py, reverbd's air.py)")
+    ap.add_argument("--node", default="board", help="with --air: the node's name in the topology")
     ap.add_argument("--ap", action="store_true",
                     help="with --d11: an AP (accesspoint.py) answers the driver's station")
     ap.add_argument("--ap-bssid", type=bytes.fromhex, default=bytes.fromhex("020000432101"),
