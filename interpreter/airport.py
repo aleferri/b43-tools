@@ -17,11 +17,16 @@ engine, and the chip runs in the stretches the air lets it
 (boardd.py --air SOCKET --node NAME; the protocol is air.py's). The air's
 time is the chip's since the port was attached.
 
-A stretch ends at the host's time, a lookahead past the chip's clock, or
-at the air's next barrier. The chip promises nothing beyond its clock: an
-idle ucode still leaves its loop on timers next_event_clock() does not
-give (the retries of an unacknowledged frame, after their backoff), so
-the earliest time it could transmit is always now.
+A stretch ends at the host's time, a lookahead past the earliest time the
+chip could transmit, at the air's next barrier, or where the air's go
+says. No host access comes within a stretch, so a chip whose PSM does not
+run cannot transmit before the host's time, and one that is idle (vchip's
+quiet: no change since its last cycle, no TX condition on its way, its TX
+engine not busy) not before its next event (next_event_clock(): the TBTT,
+a timer, the nap's end, the receive engine's next frame); a frame the air
+brings wakes it, which the air allows for. Else that time is now: a busy
+ucode still leaves its loop on timers next_event_clock() does not give
+(the retries of an unacknowledged frame, after their backoff).
 
 The receive engine also needs what the address match tells the ucode.
 Before corerev 40 that is COND_RX_RAMATCH and COND_RX_BSSMATCH, which here
@@ -37,6 +42,11 @@ air posts them at its barriers, the guest's agent (Revèrbd's agent.c) polls
 for them through BAR0 and answers there, every access at the guest's
 virtual time, so that they reach the guest at the same point in every run.
 
+An HT A-MPDU reaches the receive engine as its MPDUs, from its delimiters,
+each with the PPDU's fate. The air has decided when a frame comes: the
+receive engine defers none of them (RxFrame.response) while the chip
+transmits.
+
 What reaches the PHY from a FIFO or template RAM has no FCS, which the PLCP
 counts (b43 and wl never write one): the TX engine's psdu() appends it,
 where sent does not hold the PSDU whole (corerev 65's A-MPDUs). A frame
@@ -50,6 +60,11 @@ import socket
 import rxe
 
 MBOX_SEQ, MBOX_DATA, MBOX_ACK, MBOX_DONE, MBOX_OUT = 0x3F40, 0x3F44, 0x3F48, 0x3F4C, 0x3F50
+# The air's encodings (B43_TXH_PHY_ENC, rev 40's PHY control) as the frame
+# formats the RXE gives the ucode (rxe.RxFrame.ftype): HT 2, VHT 3, not
+# OFDM's bit (RxFrame.ofdm), as station.py's; OFDM and CCK by that bit
+ENC_FTYPE = {"2": 2, "3": 3}
+ENC_HT, HTSIG2_AGGREGATE, AMPDU_DELIM_SIG = 2, 0x08, 0x4E
 RCM_CTL, RCM_DATA = 0x420, 0x422
 RCM_INC, RCM_INDEX = 0x0020, 0x001F
 PLCP_LEN = 6
@@ -161,6 +176,7 @@ class AirPort:
 
         chip.txe.sent = Watched(sent)
         chip.txe.on_air = launch
+        self.rxe_seen = 0
         self.advance = chip.advance
         chip.advance = self.stepped
         if chip.hw.corerev < 40:
@@ -186,52 +202,100 @@ class AirPort:
     def clock(self, ns):
         return self.epoch + int(ns * self.chip.mhz / 1000)
 
+    def silent_until(self, target):
+        """The clock before which the chip cannot transmit, if it hears
+        nothing, up to target."""
+        c = self.chip
+        if not c.running:
+            return target
+        if c.quiet and not c.pending and not c.txe.busy():
+            due = c.next_event_clock()
+            return target if due is None else max(c.clock, min(target, int(due)))
+        return c.clock
+
     def stepped(self, us):
         c = self.chip
         target = c.clock + int(us * c.mhz)
         while c.clock < target:
-            now = e = self.ns(c.clock)
+            now, e = self.ns(c.clock), self.ns(self.silent_until(target))
             stop = min(self.ns(target), e + self.lookahead)
             if self.barrier is not None and self.barrier > now:
                 stop = min(stop, self.barrier)
             self.send(f"A {now} {stop} {e}")
-            self.go()
+            stop = min(stop, self.go())
             end = min(target, self.clock(stop))
             self.advance((end - c.clock) / c.mhz + 1e-9)
+            self.rxe_events()
         if us <= 0:
             self.advance(us)
 
     def go(self):
+        """The air's lines up to the go; the stop it gives, if shorter."""
         for line in self.rx:
             req = line.split()
             if req[0] == "D":
-                self.deliver(int(req[1]), int(req[2]), req[4], float(req[5]), float(req[6]),
-                             bytes.fromhex(req[7]))
+                self.deliver(int(req[1]), int(req[2]), float(req[3]), req[4], float(req[5]),
+                             float(req[6]), bytes.fromhex(req[7]))
             elif req[0] == "U":
                 f = self.pending[int(req[1])]
-                f.data = bytes.fromhex(req[2])
+                f.data, f.behind = bytes.fromhex(req[2]), ()
                 f.ra_match, f.bss_match = self.match(f.data[PLCP_LEN:])
+                self.split(f)
             elif req[0] == "C":
-                self.pending.pop(int(req[1])).fcs_ok = req[2] == "ok"
+                f = self.pending.pop(int(req[1]))
+                f.fcs_ok = req[2] == "ok"
+                f.behind_ok = (f.fcs_ok,) * len(f.behind)
             elif req[0] == "K":
                 self.mailbox.post(int(req[1]), bytes.fromhex(req[2]))
             elif req[0] == "G":
                 self.barrier = self.barrier_of(req[1])
-                return
+                return int(req[2]) if len(req) > 2 else float("inf")
             elif req[0] == "E":
                 raise SystemExit("airport: the air ended the run")
         raise SystemExit("airport: the air is gone")
 
+    def rxe_events(self):
+        """The receive engine's events since the last stretch, to the log."""
+        events = self.chip.rxe.log
+        for clock, text in events[self.rxe_seen:]:
+            self.log(f"RXE {self.ns(clock)} ns {text}")
+        self.rxe_seen = len(events)
+
     def guest(self, number, kind, arg):
         self.send(f"O {self.ns(self.chip.clock)} {number} {kind} {arg}")
 
-    def deliver(self, fid, at, enc, plcp_us, air_us, data):
+    def deliver(self, fid, at, dbm, enc, plcp_us, air_us, data):
         ra, bss = self.match(data[PLCP_LEN:])
-        f = rxe.RxFrame(data, ofdm=enc != "0", ra_match=ra, bss_match=bss,
-                        plcp_us=plcp_us or 20.0, air_us=air_us)
+        f = rxe.RxFrame(data, ofdm=enc not in ("0", *ENC_FTYPE), ftype=ENC_FTYPE.get(enc),
+                        ra_match=ra, bss_match=bss, plcp_us=plcp_us or 20.0, air_us=air_us,
+                        dbm=dbm, response=True)
+        self.split(f)
         self.pending[fid] = f
         self.chip.rxe.rx_frame(f, at=self.clock(at))
-        self.log(f"AIR rx {fid} at {at} ns, {len(data) - PLCP_LEN} bytes")
+        self.log(f"AIR rx {fid} at {at} ns, {len(data) - PLCP_LEN} bytes, {dbm:g} dBm {enc} "
+                 f"{plcp_us:g} {air_us:g} {data.hex()}")
+
+    @staticmethod
+    def split(f):
+        """An HT PPDU with HT-SIG's aggregation bit into its MPDUs: the
+        first after the PLCP, the others behind it (rxe.py), the first's air
+        time its share of the PSDU's; one alone an A-MPDU's still, with no
+        EOF (RxFrame.eof)."""
+        if f.ftype != ENC_HT or len(f.data) <= PLCP_LEN or not f.data[3] & HTSIG2_AGGREGATE:
+            return
+        psdu, mpdus, i = f.data[PLCP_LEN:], [], 0
+        while i + 4 <= len(psdu) and psdu[i + 3] == AMPDU_DELIM_SIG:
+            n = psdu[i] >> 4 | psdu[i + 1] << 4 | (psdu[i] >> 2 & 3) << 12
+            if n:
+                mpdus.append(psdu[i + 4:i + 4 + n])
+            i += 4 + -(-n // 4) * 4
+        if not mpdus:
+            return
+        if f.air_us is not None:
+            f.air_us = f.plcp_us + (f.air_us - f.plcp_us) * (4 + len(mpdus[0])) / len(psdu)
+        f.data, f.behind = f.data[:PLCP_LEN] + mpdus[0], tuple(mpdus[1:])
+        if not f.behind:
+            f.eof = False
 
     def match(self, mpdu):
         if self.chip.hw.corerev >= 40 or len(mpdu) < 10:
@@ -260,6 +324,6 @@ class AirPort:
     def report(self, clock, data, final=True):
         c = self.chip
         phy = c.txe.phy_ctl()
-        end = clock + c.txe.done_steps(data)
+        end = clock + c.txe.air(data)[1]
         self.send(f"X {self.ns(clock)} {self.ns(end)} {'-' if phy is None else f'{phy:x}'} "
                   f"{int(final)} {c.txe.psdu(data).hex()}")
