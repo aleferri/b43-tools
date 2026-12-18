@@ -233,6 +233,7 @@ class StatusFifo:
 
 class TxEngine:
     TXS_REGS = XMITSTAT_REGS
+    WATCHED = WATCHED
 
     def __init__(self, chip):
         self.chip = chip
@@ -539,6 +540,29 @@ WATCHED40 = (SPR_TXE0_CTL, SPR_TXE40_FIFO, SPR_TXE40_CMD, SPR_TXSTAT40_CMD, SPR_
              SPR_TXE40_LENCALC)
 
 
+@dataclass(frozen=True)
+class AqmSprs:
+    """The SPRs of the aggregation queue manager a generation's ucode reads
+    and writes."""
+    fifo_rdy: int
+    descs: int
+    rcvdba: int
+    bassn: int
+    refsn: int
+    aggparams: int
+    aggstats: int
+    agglen: int
+    updba: int
+    ackcnt: int
+    conscnt: int
+
+
+AQM40 = AqmSprs(fifo_rdy=SPR_TXE40_FIFO_RDY, descs=SPR_TXE40_DESCS, rcvdba=SPR_AQM_RCVDBA,
+                bassn=SPR_AQM_BASSN, refsn=SPR_AQM_REFSN, aggparams=SPR_AQM_AGGPARAMS,
+                aggstats=SPR_AQM_AGGSTATS, agglen=SPR_AQM_AGGLEN, updba=SPR_AQM_UPDBA,
+                ackcnt=SPR_AQM_ACKCNT, conscnt=SPR_AQM_CONSCNT)
+
+
 class TxEngine40(TxEngine):
     """The corerev 40+ engine as far as ucode42 drives it, a model of what it
     reads and writes for single frames and A-MPDUs:
@@ -588,6 +612,9 @@ class TxEngine40(TxEngine):
       (b43-next#18), so the chip does not hold them."""
 
     TXS_REGS = XMITSTAT40_REGS
+    WATCHED = WATCHED40
+    AQM = AQM40
+    BMC = SPR_TXE40_FIFO            # BMCCmd, the SPR whose bits read clear when done
 
     def __init__(self, chip):
         super().__init__(chip)
@@ -622,9 +649,9 @@ class TxEngine40(TxEngine):
                 waiting += left
         # the frames not yet handed over: after one is, the ucode's scheduler
         # would otherwise take the same frame again
-        spr[SPR_TXE40_FIFO_RDY] = spr.get(SPR_TXE40_FIFO_RDY, 0) & ~0xFF | rdy
+        spr[self.AQM.fifo_rdy] = spr.get(self.AQM.fifo_rdy, 0) & ~0xFF | rdy
         # a hypothesis: the DMA descriptors waiting, two a frame (header, body)
-        spr[SPR_TXE40_DESCS] = 2 * waiting
+        spr[self.AQM.descs] = 2 * waiting
         spr[SPR_TXE0_STATUS] = spr.get(SPR_TXE0_STATUS, 0) & ~TXE0_STATUS_FRAME | \
             (TXE0_STATUS_FRAME if rdy and not self.txs.full() else 0)
 
@@ -711,11 +738,11 @@ class TxEngine40(TxEngine):
         self.log.append((c.clock, f"FIFO {self.cur} [{start}:+{count}] -> SHM {addr:#06x}, "
                                   f"command {value:#06x}"))
 
-    def bmc(self, value):
+    def bmc(self, value, fifo=None):
         """A BMCCmd command: its bits read as clear once it is done."""
         c = self.chip
         spr = c.m.spr
-        fifo = value & 0xF
+        fifo = value & 0xF if fifo is None else fifo
         done = 0
         if value & (BMC_UPDATE_BA | BMC_CONSUME):
             self.aqm_update(fifo, value & BMC_CONSUME)
@@ -735,7 +762,8 @@ class TxEngine40(TxEngine):
             if c.tx and c.mhz and spr.get(SPR_TXE0_CTL, 0) & 1 \
                     and aux & TXE40_AUX_MODE != TXE40_AUX_BLOCK:
                 self.contend()
-        spr[SPR_TXE40_FIFO] = spr.get(SPR_TXE40_FIFO, value) & ~done
+        if self.BMC is not None:
+            spr[self.BMC] = spr.get(self.BMC, value) & ~done
 
     def txs_read(self):
         """A read freed an entry: TXE0_STATUS bit 0 again if a FIFO is ready,
@@ -772,9 +800,9 @@ class TxEngine40(TxEngine):
         spr = self.chip.m.spr
         q, k = self.fifos[fifo], self.fetched[fifo]
         if k >= len(q):
-            spr[SPR_AQM_AGGSTATS] = spr[SPR_AQM_AGGLEN] = spr[SPR_AQM_AGGLEN + 1] = 0
+            spr[self.AQM.aggstats] = spr[self.AQM.agglen] = spr[self.AQM.agglen + 1] = 0
             return 0
-        limit = (spr.get(SPR_AQM_AGGPARAMS, 0) & 0x3F) + 1
+        limit = (spr.get(self.AQM.aggparams, 0) & 0x3F) + 1
         epoch = q[k][2] & TOE_EPOCH
         n = 1
         while n < limit and k + n < len(q):
@@ -785,8 +813,8 @@ class TxEngine40(TxEngine):
         lens = [int.from_bytes(f[14:16], "little") for f in q[k:k + n]]
         length = sum(4 + (x + 3 & ~3) for x in lens[:-1]) + 4 + lens[-1]
         self.fetched[fifo] = k + n
-        spr[SPR_AQM_AGGSTATS] = n
-        spr[SPR_AQM_AGGLEN], spr[SPR_AQM_AGGLEN + 1] = length & 0xFFFF, length >> 16
+        spr[self.AQM.aggstats] = n
+        spr[self.AQM.agglen], spr[self.AQM.agglen + 1] = length & 0xFFFF, length >> 16
         return n
 
     def aqm_update(self, fifo, consume):
@@ -802,17 +830,18 @@ class TxEngine40(TxEngine):
         spr = c.m.spr
         bitmap = 0
         for i in range(4):
-            bitmap |= spr.get(SPR_AQM_RCVDBA + i, 0) << 16 * i
-        ssn, ref = spr.get(SPR_AQM_BASSN, 0), spr.get(SPR_AQM_REFSN, 0)
+            bitmap |= spr.get(self.AQM.rcvdba + i, 0) << 16 * i
+        ssn, ref = spr.get(self.AQM.bassn, 0), spr.get(self.AQM.refsn, 0)
         hit = {k for k in range(self.fetched[fifo])
                if (ref + k - ssn) & 0xFFF < 64 and bitmap >> ((ref + k - ssn) & 0xFFF) & 1}
         if not consume:
             self.marked[fifo] |= hit
             upd = sum(1 << k for k in hit)
             self.acked = upd
-            spr[SPR_AQM_ACKCNT] = len(hit)
+            if self.AQM.ackcnt is not None:
+                spr[self.AQM.ackcnt] = len(hit)
             for i in range(4):
-                spr[SPR_AQM_UPDBA + i] = upd >> 16 * i & 0xFFFF
+                spr[self.AQM.updba + i] = upd >> 16 * i & 0xFFFF
             return
         # after a response the MPDUs it acknowledged go, the rest stay for a
         # retry (the real statuses count only those in AQMConsCnt); with none
@@ -827,7 +856,8 @@ class TxEngine40(TxEngine):
         # the ones left are offered again, to go out in the next A-MPDU
         self.fetched[fifo] = 0
         self.marked[fifo] = set()
-        spr[SPR_AQM_CONSCNT] = n
+        if self.AQM.conscnt is not None:
+            spr[self.AQM.conscnt] = n
         self.publish()
         self.log.append((c.clock, f"FIFO {fifo}: {n} MPDU(s) consumed"))
 
@@ -855,3 +885,75 @@ class TxEngine40(TxEngine):
         self.log.append((c.clock, "TX status " + " ".join(f"{x:08x}" for x in w)))
         self.report(TxStatus(tuple(w), c.clock))
         self.publish()
+
+
+# ---- corerev 64 and later ----
+SPR_TXE65_FIFO_RDY = 0x3DE      # ucode65 0x01EC: its low byte, the FIFOs to pick from
+COND_TX_FRAME65 = 0x15          # ucode65 0x02EB: no FIFO picked without it
+TXE65_AFTER_TXH = 0x0200        # a copy from the MPDU, after the TX header (0x01C8)
+SPR_TXE65_DONE = 0x08E          # the frames done, a bit a slot, 1 clears (0x0809..0x080E)
+SPR_TXE65_FIFO = 0x3B3          # ucode65 0x0382: the FIFO it picked, in bits 12:8
+SPR_BMC65 = 0x3B4               # BMCCmd's place: bits 3:0 hand over (0x1381), 7 UpdateBA
+                                # (0x1304), 8 Consume (0x08C8), each polled until clear
+BMC65_AGGREGATE, BMC65_UPDATE_BA, BMC65_CONSUME, BMC65_OTHER = 0x000F, 0x0080, 0x0100, 0x0C60
+# BMC65_OTHER: bits 6:5 (0x106A, after a frame is done) and 11:10 (0x020D,
+# 0x0F4F), polled until clear like the rest; what they do is not known
+WATCHED65 = WATCHED40 + (SPR_TXE65_FIFO, SPR_BMC65)
+# The AQM's SPRs as ucode65 uses them: the block ack bitmap it writes before
+# UpdateBA (0x1300..0x1303) with two SSNs (0x12FE, 0x12FF), the bitmap it
+# reads after (0x08B7..0x08BA), the MPDUs of a hand-over in 5:0 (0x0977); the
+# aggregate's parameters and length a guess from where it writes and adds
+# them (0x136F, 0x065A), its counters not known.
+AQM65 = AqmSprs(fifo_rdy=SPR_TXE65_FIFO_RDY, descs=SPR_TXE40_DESCS, rcvdba=0x3B8,
+                bassn=0x3BC, refsn=0x3BD, aggparams=0x3BF, aggstats=0x3C5, agglen=0x3C6,
+                updba=0x3D8, ackcnt=None, conscnt=None)
+
+
+class TxEngine65(TxEngine40):
+    """The corerev 40+ engine with what ucode65 reads of it otherwise: the
+    ready FIFOs in SPR 0x3DE, the condition 0x15 where TXE0_STATUS bit 0
+    is (its other conditions are core.py's COND_MAP64), and SPR 0x093's
+    bit 9, a copy from the MPDU rather than from the TX header. Its main
+    loop picks a FIFO with all of them (0x02E3..0x02F6), writes it to SPR
+    0x3B3 in place of BMCCmd's bits 3:0, then copies the TX header (0x01BC,
+    124 bytes) and the MPDU's first bytes (0x01C8). BMCCmd is SPR 0x3B4
+    (SPR_BMC65), the AQM's SPRs AQM65's. At COND_TX_DONE the bit of the
+    slot in SPR 0x305 (0 for a frame alone, 0x0816) goes up in SPR 0x08E,
+    which the ucode reads for the frames done (0x0809). A model, from where
+    the ucode reads and writes them, like TxEngine40's."""
+
+    WATCHED = WATCHED65
+    AQM = AQM65
+    BMC = None
+
+    def due(self, sel):
+        if sel == COND_TX_DONE:
+            spr = self.chip.m.spr
+            spr[SPR_TXE65_DONE] = spr.get(SPR_TXE65_DONE, 0) | 1 << (spr.get(0x305, 0) & 3)
+        return super().due(sel)
+
+    def held(self):
+        held = super().held()
+        if self.chip.m.spr.get(SPR_TXE0_STATUS, 0) & TXE0_STATUS_FRAME:
+            held = held | {COND_TX_FRAME65}
+        return held
+
+    def service(self, n, value):
+        spr = self.chip.m.spr
+        if n == SPR_TXE65_FIFO:
+            self.cur = value >> 8 & 0x1F
+            return
+        if n == SPR_BMC65:
+            cmd = (BMC_AGGREGATE if value & BMC65_AGGREGATE else 0) | \
+                (BMC_GO | BMC_UPDATE_BA if value & BMC65_UPDATE_BA else 0) | \
+                (BMC_GO | BMC_CONSUME if value & BMC65_CONSUME else 0)
+            if cmd and self.cur is not None and self.cur < FIFOS:
+                self.bmc(cmd, self.cur)
+            spr[SPR_BMC65] = value & ~(BMC65_AGGREGATE | BMC65_UPDATE_BA | BMC65_CONSUME |
+                                       BMC65_OTHER)
+            return
+        if n == SPR_TXE40_CMD and value & TXE40_GO and value & TXE65_AFTER_TXH:
+            spr[SPR_TXE40_OFFSET] = AC_TXH_LEN - TOE_LEN + \
+                (spr.get(SPR_TXE40_OFFSET, 0) if value & TXE40_FROM_OFFSET else 0)
+            value |= TXE40_FROM_OFFSET
+        super().service(n, value)

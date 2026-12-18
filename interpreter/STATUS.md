@@ -182,14 +182,18 @@ Core revision 65
 The BCM4366c0's ucode65 (1128.13905, b67-fwcutter's of the FASTGate's
 image) is arch15 but for opcodes (psm64.py): its two-operand jumps and its
 add and sub families 0x40 under arch15's, two new instructions that start a
-PHY or radio transaction, and a nap at 0x002 (an inference). core.py's
-profile from corerev 64 is corerev 42's with those, its buses (SPR 0x02F
-and 0x034, bit 15 busy, data SPRs 0x019 and 0x031) and the enable's
-condition, 0x38.
+PHY or radio transaction, a nap at 0x002 (an inference) and the offset
+registers at SPR 0x350. core.py's profile from corerev 64 is corerev 42's
+with those, its buses (SPR 0x02F and 0x034, bit 15 busy, data SPRs 0x019
+and 0x031), the enable's condition, 0x38, and ucode65's numbers of the TX
+conditions and the TBTT (COND_MAP64). Its TX engine is txe.TxEngine65.
 
 `fwmatrix.py` with ac33initvals65: the boot reaches the main loop with
-UCODEREV 0x0468.13905 and the IRQ 0x1 of the suspend; enabled, the IRQs 0x2
-and 0x20, no beacon in 393 ms (the TX path of rev 65 is not modelled).
+UCODEREV 0x0468.13905 and the IRQ 0x1 of the suspend; enabled, a beacon at
+each of 3 TBTTs, on the primary, with the IRQs 0x2, 0x4 and 0x8. A probe
+request of the firmware's scan queued in FIFO 3 goes out: the ucode copies
+its TX header and first bytes, hands it over, starts it at TX_NOW and at
+TX_DONE consumes it and writes its TX status (frame ID 0x0003, one attempt).
 
 In the dongle (`dongled.py --efw ... --psm 65`, efwpsm.py) the firmware
 uploads the ucode, which runs: the firmware reads its revision, its MAC

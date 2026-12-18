@@ -299,6 +299,8 @@ class Chip:
         self.recording = type(self.recorder) is not Recorder
         self.m = hw.isa.PSM(prog)
         self.m.buses = hw.buses
+        self.cond_out = dict(hw.cond_map)       # the model's conditions as the ucode tests them
+        self.cond_in = {u: c for c, u in hw.cond_map}
         self.m.stall_threshold = float("inf")
         self.m.observer = self.observe
         self.m.on_eoi = self.eoi
@@ -360,12 +362,9 @@ class Chip:
         self.raised_at = {}             # event -> step it was first seen raised
         self.tested_at = {}             # selector -> step of its last jext/jnext
         self.rxe = rxe.RxEngine(self)
-        if hw.corerev < 40:
-            self.txe = txe.TxEngine(self)
-            self.watched |= set(txe.WATCHED)
-        else:
-            self.txe = txe.TxEngine40(self)
-            self.watched |= set(txe.WATCHED40)
+        self.txe = (txe.TxEngine if hw.corerev < 40 else
+                    txe.TxEngine40 if hw.corerev < 64 else txe.TxEngine65)(self)
+        self.watched |= set(self.txe.WATCHED)
         self.watched |= {rxe.SPR_RXE_FIFOCTL1, rxe.SPR_RXE_LOOKUP40, rxe.SPR_RXE_MARK}
         self.crypto = None              # crypto.CryptoEngine, opt-in: enable_crypto()
         self.access_us = access_us
@@ -793,7 +792,7 @@ class Chip:
             self.m.spr[SPR_TSF_WORD0 + i] = t >> 16 * i & 0xFFFF
 
     def eoi(self, sel):
-        self.events.discard(sel)
+        self.events.discard(self.cond_in.get(sel, sel))
 
     def sifs_us(self):
         """SIFS on the channel the host set: B43_SHM_SH_CHAN, the chanspec
@@ -853,7 +852,7 @@ class Chip:
             flags[CONDREG_BRC | bit] = bool(brc >> bit & 1)
             flags[CONDREG_PSM | bit] = bool(psm >> bit & 1)
         for sel in held:
-            flags[sel] = True
+            flags[self.cond_out.get(sel, sel)] = True
         self.m.ext_flags = flags
 
     def held(self):
@@ -971,7 +970,7 @@ class Chip:
         elif self.time_taint:
             self.time_taint.pop(loc, None)
         final = new
-        if kind == "spr" and n == SPR_MAC_CMD:
+        if kind == "spr" and (n == SPR_MAC_CMD or n in self.hw.w1c_sprs):
             final = old & ~new
         elif kind == "spr" and n in (SPR_IRQ_LO, SPR_IRQ_HI):
             final = old | new
@@ -994,7 +993,7 @@ class Chip:
                 self.rxe.fifoctl1_written(old, new)
             elif n == rxe.SPR_RXE_MARK:
                 self.rxe.mark_written()
-            elif n in (txe.WATCHED40 if self.hw.corerev >= 40 else txe.WATCHED):
+            elif n in self.txe.WATCHED:
                 self.txe.writes.append((n, new))
         if self.crypto is not None and kind == "spr" and n in self.crypto.watched:
             self.crypto.written(n, old, new)
@@ -1042,7 +1041,8 @@ class Chip:
         if is_ext:
             self.conditions()
             self.stamp_events()
-            self.tested_at[ins.extra["imm"] & 0x7F] = self.steps
+            sel = ins.extra["imm"] & 0x7F
+            self.tested_at[self.cond_in.get(sel, sel)] = self.steps
         if self.recording:
             for spr in sprs:
                 if spr not in m.spr and spr not in self.host_spr:
