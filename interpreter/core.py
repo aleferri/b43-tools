@@ -180,8 +180,12 @@ MACCTL_CONDS64 = ((0x38, 0x00000001),)
 # 0x2C it never acknowledges), RX_RSPTMOUT at 0x2A (0x0053, the one tested
 # while BRC bit 7, set after a send at 0x082F, holds; its handler clears
 # it, 0x0922). The TX errors' not known.
+# ucode65 receives a frame whose PLCP came (0x02) only with BRC bit 6, which
+# it never writes, else it resets the RXE (0x0C68, 0x0EF5..0x0EFC): a frame
+# on the air, a hypothesis
+RX_BRC64 = 0x0040
 COND_MAP64 = ((0x20, 0x10), (0x21, 0x12), (0x22, 0x11), (0x23, 0x2A), (0x2F, 0x18),
-              (0x2C, 0x2B))
+              (0x2C, 0x2B), (0x0E, 0x02))
 
 
 @dataclass(frozen=True)
@@ -200,6 +204,7 @@ class Core:
     macctl_conds: tuple = MACCTL_CONDS      # (condition, MACCONTROL bits)
     cond_map: tuple = ()    # (the model's condition, the ucode's) where they differ
     w1c_sprs: tuple = ()    # SPRs a ucode write of 1 clears
+    rx_brc: int = 0         # the condition register's SPR_BRC bit a frame on the air holds
     assumed: bool = False
 
 
@@ -323,7 +328,7 @@ _PROFILES = (
                       read_from=(), crypto=CRYPTO40,
                       host_regs=(XMTFIFOCMD_BUSY, AGGFIFODATA0_GO),
                       macctl_conds=MACCTL_CONDS64, cond_map=COND_MAP64,
-                      w1c_sprs=(0x08E,))),
+                      w1c_sprs=(0x08E,), rx_brc=RX_BRC64)),
 )
 
 

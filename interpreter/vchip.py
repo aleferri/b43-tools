@@ -840,6 +840,8 @@ class Chip:
     def conditions(self):
         """The external conditions, for a jext/jnext."""
         brc = self.m.spr.get(SPR_BRC, 0)
+        if self.hw.rx_brc and self.rxe.on_air():
+            brc |= self.hw.rx_brc
         psm = self.m.spr.get(SPR_PSM_COND, 0)
         held = self.held()
         mode = tuple(bool(self.macctl & bits) for _sel, bits in self.hw.macctl_conds)
