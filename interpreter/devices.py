@@ -270,6 +270,50 @@ class StatusBits:
         return self.value
 
 
+class DoneAfter:
+    """A calibration started by `bits` written set in `start`: the `done`
+    bits of `status` read set `us` microseconds later, until the `keep` bits
+    (default `bits`) are written clear. The status register's other bits
+    read as written."""
+
+    def __init__(self, start, bits, status, done, us, keep=None):
+        self.start, self.bits, self.status, self.done, self.us = start, bits, status, done, us
+        self.keep = bits if keep is None else keep
+        self.registers = (start, status)
+        self.values = {}
+        self.since = None
+
+    def write(self, addr, value):
+        self.values[addr] = value
+        if addr == self.start:
+            if not value & self.keep:
+                self.since = None
+            elif value & self.bits and self.since is None:
+                self.since = self.device.now()
+
+    def read(self, addr):
+        value = self.values.get(addr, 0)
+        if addr == self.status and self.since is not None and \
+                self.device.now() - self.since >= self.us:
+            value |= self.done
+        return value
+
+    def known(self, addr):
+        return addr in self.values or addr == self.status and self.since is not None
+
+    def observe(self, addr, value):
+        self.values[addr] = value
+
+    def waiting(self):
+        return self.since is not None and self.device.now() - self.since < self.us
+
+    def next_change(self):
+        return self.since + self.us if self.waiting() else None
+
+    def snapshot(self):
+        return (tuple(sorted(self.values.items())), self.since)
+
+
 class WriteOneClear:
     """A register whose bits the hardware sets (latch()) and a write of 1
     clears."""
@@ -339,6 +383,17 @@ PHY_BEHAVIOURS = {
 
 # Radio ids as b43 reports them.
 RADIO_BEHAVIOURS = {
+    # The RC calibration's done bit (R2057_RCCAL_DONE_OSCCAP bit 1) after its
+    # start (R2057_RCCAL_START_R1_Q1_P1 0x55 over 0x15), and the resistor
+    # calibration's (R2057_RCAL_STATUS bit 0) after its (R2057_RCAL_CONFIG bit
+    # 1, while bit 0 enables it). wl 7.14 on the RT-AC56U's rev 14 reads
+    # neither: it stops the RC calibration 0.54 ms after each start and the
+    # resistor one 0.1 ms after (attach-spinq-2g6l-40 #1310-#1327, #1268-#1270);
+    # b43 polls them: done by then, a hypothesis, with a code of 0.
+    0x2057: lambda: [
+        DoneAfter(0x15A, 0x0040, 0x15E, 0x0002, us=500),
+        DoneAfter(0x004, 0x0002, 0x163, 0x0001, us=100, keep=0x0001),
+    ],
     0x2069: lambda: [
         StatusBits(0x40B, 0x0001, 0x0168),  # power-on: 0x0001 written, 0x0169 read
     ],
