@@ -202,9 +202,14 @@ block ack after the response timeout consumes them and writes one TX
 status: frame ID 0x0001, SSN 100, 16 MPDUs sent at the first rate, none
 acknowledged. Each MPDU's TX_DONE comes at its end on the air (the PPDU of
 24128 bytes at MCS 7 lasts 2.97 ms), the response timeout after the last.
-A block ack SIFS after it the ucode receives (its PLCP at 0x02, BRC bit 6
-while it is on the air), then reads the RXE's status in SPR 0x024 (0x0E93)
-and drops it: its receive path is not modelled.
+A block ack SIFS after it the ucode receives: its PLCP at 0x02, BRC bit 6
+while it is on the air, SPR 0x02B its length once its header is in, 0x31
+for a frame to the chip (an AMT SELF row). It takes the frame (0x0CB4) and
+classifies it by r19 and r42, which only the header's read at 0x0B40 sets
+(L450, from SPR 0x241 after SPR 0x240 bit 0), a path this one does not
+run: with them stale it drops the block ack (0x0D7D). In what order the
+hardware gives the PHY's RX status (SPR 0x00D bit 14), the header's copy
+(SPR 0x240) and the length in SPR 0x02B is not known.
 
 In the dongle (`dongled.py --efw ... --psm 65`, efwpsm.py) the firmware
 uploads the ucode, which runs: the firmware reads its revision, its MAC

@@ -285,6 +285,11 @@ SPR_RXE_MARK = 0x02A            # spr.inc's SPR_RXE_0x54
 SPR_RXE_NEXT = 0x02B            # spr.inc's SPR_RXE_0x56
 NEXT_NONE = 0x8000
 NEXT_EOF = 0x4000               # the delimiter's EOF (corerev 40+, RxFrame.eof)
+# corerev 65 (Core.rx_next_len): SPR 0x02B takes a frame's length once its
+# first 24 bytes, a header with three addresses, or all of it are in: ucode65
+# then tells a frame shorter than an ACK by FRAMELEN (0x0CA7) and one to it
+# (Core.rx_ra_cond) at once. A hypothesis
+RX_GATE_HDR = 24
 SPR_RXE_STAT40 = 0x263
 SPR_RXE_HDR40 = 0x240
 HDR40_IN, HDR40_PAD = 0x0001, 0x0100
@@ -564,7 +569,7 @@ class RxEngine:
                 spr[SPR_RXE_TSF] = c.tsf() & 0xFFFF
             if c.hw.corerev >= 40:
                 spr[SPR_RXE_COUNT40] = (spr.get(SPR_RXE_COUNT40, 0) + 1) & 0xFFFF
-            if f.behind or f.member or f.eof is not None or c.hw.rx_next_len:
+            if f.behind or f.member or f.eof is not None:
                 spr[SPR_RXE_NEXT] = (len(f.data) - PLCP_LEN) & 0x0FFF | (NEXT_EOF if f.eof else 0)
             if f.member:
                 self.log.append((c.clock, "member"))
@@ -591,6 +596,10 @@ class RxEngine:
                        else self.cut, n - self.framelen_short) - self.lost
         if framelen != spr.get(SPR_RXE_FRAMELEN):
             spr[SPR_RXE_FRAMELEN] = framelen
+        if c.hw.rx_next_len and not (f.behind or f.member or f.eof is not None) \
+                and spr.get(SPR_RXE_NEXT, NEXT_NONE) & NEXT_NONE \
+                and framelen >= min(n, PLCP_LEN + RX_GATE_HDR) and not self.complete:
+            self.gate(f)
         self.copy(held - self.lost)
         if self.hdr40 is not None and held >= PLCP_LEN + self.hdr40:
             length, self.hdr40 = self.hdr40, None
@@ -696,6 +705,23 @@ class RxEngine:
             rows.append(((lo | (hi & 0xFFFF) << 32).to_bytes(6, "little"), hi >> 16))
         return rows
 
+    def gate(self, f):
+        """corerev 65 (Core.rx_next_len): the frame's MPDU header is in,
+        SPR 0x02B its length, and with Core.rx_ra_cond the condition of a
+        frame to the chip."""
+        c = self.chip
+        c.m.spr[SPR_RXE_NEXT] = (len(f.data) - PLCP_LEN) & 0x0FFF
+        if c.hw.rx_ra_cond is not None and len(f.data) >= PLCP_LEN + 10 and \
+                self.self_row(f.data[PLCP_LEN + 4:PLCP_LEN + 10]) is not None:
+            self.levels.add(c.hw.rx_ra_cond)
+
+    def self_row(self, ra, rows=None):
+        """The AMT's valid SELF row whose address is ra, or None."""
+        for i, (addr, flags) in enumerate(self.amt() if rows is None else rows):
+            if flags & AMT_F_VALID and flags & AMT_F_SELF and addr == ra:
+                return i
+        return None
+
     def lookup(self):
         """Command 1 in SPR 0x260 (corerev 40+): the ucode then waits for bit 0
         of SPR 0x271 and tests conditions 0x61..0x68. A hypothesis: an address
@@ -713,12 +739,11 @@ class RxEngine:
         hdr = f.data[PLCP_LEN:]
         ra, ta, a3 = hdr[4:10], hdr[10:16], hdr[16:22]
         rows = self.amt()
-        for i, (addr, flags) in enumerate(rows):
-            if flags & AMT_F_VALID and flags & AMT_F_SELF and addr == ra:
-                self.levels.add(COND_RX_RAMATCH40)
-                spr[SPR_RXE_LOOKUP40_IDX] = spr.get(SPR_RXE_LOOKUP40_IDX, 0) & 0xFF | i << 8
-                self.log.append((c.clock, f"RA in AMT row {i:#x}"))
-                break
+        i = self.self_row(ra, rows)
+        if i is not None:
+            self.levels.add(COND_RX_RAMATCH40)
+            spr[SPR_RXE_LOOKUP40_IDX] = spr.get(SPR_RXE_LOOKUP40_IDX, 0) & 0xFF | i << 8
+            self.log.append((c.clock, f"RA in AMT row {i:#x}"))
         bssids = {addr for addr, flags in rows
                   if flags & AMT_F_VALID and flags & AMT_F_BSSID == AMT_F_BSSID}
         if ta in bssids:

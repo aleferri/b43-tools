@@ -185,6 +185,11 @@ MACCTL_CONDS64 = ((0x38, 0x00000001),)
 # on the air, a hypothesis. It then waits for SPR 0x02B's bit 15 to clear
 # (0x0C6E), every frame's as an A-MPDU member's (rx_next_len)
 RX_BRC64 = 0x0040
+# A frame of 20 bytes or more ucode65 takes only with 0x31 (0x0CA8), else
+# counts it at SHM 0x85 and drops it; in a response's timeout 0x31 spares
+# the backoff's doubling (0x0945). A frame to the chip, its RA a SELF row
+# of the AMT, from its PLCP: a hypothesis
+RX_RA_COND64 = 0x31
 COND_MAP64 = ((0x20, 0x10), (0x21, 0x12), (0x22, 0x11), (0x23, 0x2A), (0x2F, 0x18),
               (0x2C, 0x2B), (0x0E, 0x02))
 
@@ -207,6 +212,7 @@ class Core:
     w1c_sprs: tuple = ()    # SPRs a ucode write of 1 clears
     rx_brc: int = 0         # the condition register's SPR_BRC bit a frame on the air holds
     rx_next_len: bool = False   # SPR 0x02B a frame's length from its PLCP, as an A-MPDU member's
+    rx_ra_cond: int = None  # the condition a frame whose RA is a SELF row of the AMT holds
     assumed: bool = False
 
 
@@ -330,7 +336,8 @@ _PROFILES = (
                       read_from=(), crypto=CRYPTO40,
                       host_regs=(XMTFIFOCMD_BUSY, AGGFIFODATA0_GO),
                       macctl_conds=MACCTL_CONDS64, cond_map=COND_MAP64,
-                      w1c_sprs=(0x08E,), rx_brc=RX_BRC64, rx_next_len=True)),
+                      w1c_sprs=(0x08E,), rx_brc=RX_BRC64, rx_next_len=True,
+                      rx_ra_cond=RX_RA_COND64)),
 )
 
 
