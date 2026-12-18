@@ -63,6 +63,7 @@ FC_TYPE_DATA, FC_SUBTYPE_QOS = 0x0008, 0x0080
 BROADCAST = b"\xff" * 6
 DIFS_US = 34
 BA_TIMEOUT_US = 10000
+SILENCE_US = 50000
 CAT_BA, ADDBA_REQ, ADDBA_RESP = 3, 0, 1
 # HT capabilities info: LDPC, 40 MHz, SM power save disabled, short GI 20 and
 # 40, TX STBC, RX STBC 1
@@ -103,6 +104,7 @@ class Station:
         self.flow = ipflow.TcpFlow(tcp[0], tcp[1], 50000, tcp[2]) if tcp else None
         self.density = density      # the minimum MPDU start spacing it asks for: 2^(d - 3) us, none for 0
         self.peer, self.idle = None, False
+        self.silent = None          # the AP's last frame when its silence was noted
         self.ppdu_us = 0
         self.end = 0                # the clock the AP's last frame to us ends on the air
         self.agg_rx = []            # sequence numbers of the AP's A-MPDU members so far
@@ -125,6 +127,7 @@ class Station:
 
         def dma_service():
             station.resume()
+            station.watch_silence()
             log = chip.rxe.log
             for clock, text in log[self.rxe_seen:]:
                 self.log(f"STA rxe {clock / chip.mhz:.1f} us {text}")
@@ -174,6 +177,19 @@ class Station:
         """A QoS data frame to the AP, TID 0."""
         return fcs(struct.pack("<HH", FC_QOS_DATA_TODS, 0) + self.ap + self.me + da +
                    struct.pack("<HH", self.next_data_seq(), 0) + body)
+
+    def watch_silence(self):
+        """The AP holds frames but has sent nothing for SILENCE_US: the
+        PSM's PC, once, as the host reads it after a PSM watchdog
+        (B43_MMIO_PSM_DEBUG)."""
+        c = self.chip
+        if self.state != "data" or not any(c.txe.fifos) or not c.txe.sent:
+            return
+        last = c.txe.sent[-1][0]
+        if self.silent != last and c.clock - last > self.us(SILENCE_US):
+            self.silent = last
+            self.log(f"STA {c.clock / c.mhz:.1f} us: the AP is silent with frames queued since "
+                     f"{last / c.mhz:.1f} us, PSM at {c.m.pc:#06x}")
 
     def resume(self):
         """Out of segments to send after the last A-MPDU's response: the
