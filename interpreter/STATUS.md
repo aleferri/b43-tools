@@ -194,6 +194,13 @@ each of 3 TBTTs, on the primary, with the IRQs 0x2, 0x4 and 0x8. A probe
 request of the firmware's scan queued in FIFO 3 goes out: the ucode copies
 its TX header and first bytes, hands it over, starts it at TX_NOW and at
 TX_DONE consumes it and writes its TX status (frame ID 0x0003, one attempt).
+16 MPDUs of a block ack session queued as b67 queues them (its TX header and
+cache info, one epoch, MCS 7, FIFO 1) go out as one A-MPDU: the ucode sets
+the limits from the cache info (48 MPDUs, a window of 64, 43940 bytes from
+5408 us at 65 Mbit/s), hands the 16 over at once, starts each, and with no
+block ack after the response timeout consumes them and writes one TX
+status: frame ID 0x0001, SSN 100, 16 MPDUs sent at the first rate, none
+acknowledged.
 
 In the dongle (`dongled.py --efw ... --psm 65`, efwpsm.py) the firmware
 uploads the ucode, which runs: the firmware reads its revision, its MAC
@@ -201,14 +208,8 @@ suspends and resumes, `WLC_UP` ends and a scan posts its probe requests.
 The PHY's and the radio's reads come from efw-full where the capture shows
 the hardware's values: past it the PHY's RX IQ estimate stays in progress.
 With `--host` the frames of the TX rings go to the chip's TX engine and the
-firmware reads the statuses the ucode writes: of a scan's two probe
-requests the first goes out (status 0x0003), the second the ucode drops
-before the hand-over with reason 3 (status 0x0033), as bit 3 of the TX
-slot's word 1, set at the first one's hand-over (0x097B), is still set
-(0x0388). The first one's end does not clear it (0x0905 rather than 0x0907)
-since [0x00,off2] has bit 10: SPR 0x352 is never written, off2 reads SHM 0,
-the ucode's revision 0x0468. What SPR 0x352 holds on the hardware is not
-known. Then the PSMx's suspend fails, the PSMx not modelled.
+firmware reads the statuses the ucode writes: a scan's probe requests go
+out. Then the PSMx's suspend fails, the PSMx not modelled.
 
 Hardware read from the ucode
 ----------------------------

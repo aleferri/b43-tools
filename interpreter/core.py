@@ -174,12 +174,13 @@ MACCTL_CONDS64 = ((0x38, 0x00000001),)
 # ucode65's numbers of the model's conditions, where its main loop tests
 # them: TX_NOW at 0x10 (jext 0x90 at 0x0049, whose handler 0x04C6 starts the
 # frame with SPR 0x320), TX_DONE at 0x11 (0x004B, and the wait after the
-# start, 0x06D2), TX_BUSY at 0x18 (0x01BD..0x01BE around a copy), the TBTT
+# start, 0x06D2), TX_POWER at 0x12 (0x004C, whose handler 0x088C reads the
+# PHY's TX power), TX_BUSY at 0x18 (0x01BD..0x01BE around a copy), the TBTT
 # at 0x2B (jnext 0xAB at 0x0067, whose handler raises MI_TBTT, 0x008D;
-# 0x2C it never acknowledges). TX_POWER at 0x12 and RX_RSPTMOUT at 0x13,
-# the main loop's next two (0x004C, 0x005D), a guess; the TX errors' not
-# known.
-COND_MAP64 = ((0x20, 0x10), (0x21, 0x12), (0x22, 0x11), (0x23, 0x13), (0x2F, 0x18),
+# 0x2C it never acknowledges), RX_RSPTMOUT at 0x2A (0x0053, the one tested
+# while BRC bit 7, set after a send at 0x082F, holds; its handler clears
+# it, 0x0922). The TX errors' not known.
+COND_MAP64 = ((0x20, 0x10), (0x21, 0x12), (0x22, 0x11), (0x23, 0x2A), (0x2F, 0x18),
               (0x2C, 0x2B))
 
 

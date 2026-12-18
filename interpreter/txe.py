@@ -555,6 +555,7 @@ class AqmSprs:
     updba: int
     ackcnt: int
     conscnt: int
+    aggmpdus: int = None    # the aggregate's MPDUs, where AQMAggLen is not
 
 
 AQM40 = AqmSprs(fifo_rdy=SPR_TXE40_FIFO_RDY, descs=SPR_TXE40_DESCS, rcvdba=SPR_AQM_RCVDBA,
@@ -793,32 +794,44 @@ class TxEngine40(TxEngine):
             spr = self.chip.m.spr
             spr[SPR_TXE40_CMD] = spr.get(SPR_TXE40_CMD, 0) & ~TXE40_GO
 
+    def agg_limits(self):
+        """The most MPDUs and bytes of an aggregate (None: no limit)."""
+        return (self.chip.m.spr.get(self.AQM.aggparams, 0) & 0x3F) + 1, None
+
     def aggregate(self, fifo):
         """The frame handed over and the ones after it that the AQM takes, up
-        to AQMAggParams' count (1 outside an A-MPDU, 0x1279): each one
-        aggregatable and with the first one's epoch. That the epoch bounds
-        an aggregate is a hypothesis from wl 6.30, which changes it where the
-        peer, TID or rate change (wlc_ampdu_chgnsav_epoch()); the ucode reads
-        neither the epoch nor the MPDUs after the first. AQMAggLen is the
-        A-MPDU's length, a delimiter before each MPDU and each but the last
-        padded to 4 bytes; the reason in AQMAggStats stays 0."""
+        to agg_limits() (AQMAggParams' count, 1 outside an A-MPDU, 0x1279):
+        each one aggregatable and with the first one's epoch. That the epoch
+        bounds an aggregate is a hypothesis from wl 6.30, which changes it
+        where the peer, TID or rate change (wlc_ampdu_chgnsav_epoch()); the
+        ucode reads neither the epoch nor the MPDUs after the first.
+        AQMAggLen is the A-MPDU's length, a delimiter before each MPDU and
+        each but the last padded to 4 bytes; the reason in AQMAggStats stays
+        0."""
         spr = self.chip.m.spr
         q, k = self.fifos[fifo], self.fetched[fifo]
         if k >= len(q):
             spr[self.AQM.aggstats] = spr[self.AQM.agglen] = spr[self.AQM.agglen + 1] = 0
             return 0
-        limit = (spr.get(self.AQM.aggparams, 0) & 0x3F) + 1
+        limit, max_len = self.agg_limits()
         epoch = q[k][2] & TOE_EPOCH
+
+        def mpdu_len(f):
+            return int.from_bytes(f[14:16], "little")
+        length = 4 + mpdu_len(q[k])
         n = 1
         while n < limit and k + n < len(q):
             f = q[k + n]
-            if not f[6] & AC_MAC_AMPDU or f[2] & TOE_EPOCH != epoch:
+            more = length + (-length & 3) + 4 + mpdu_len(f)
+            if not f[6] & AC_MAC_AMPDU or f[2] & TOE_EPOCH != epoch \
+                    or max_len is not None and more > max_len:
                 break
+            length = more
             n += 1
-        lens = [int.from_bytes(f[14:16], "little") for f in q[k:k + n]]
-        length = sum(4 + (x + 3 & ~3) for x in lens[:-1]) + 4 + lens[-1]
         self.fetched[fifo] = k + n
         spr[self.AQM.aggstats] = n
+        if self.AQM.aggmpdus is not None:
+            spr[self.AQM.aggmpdus] = n
         spr[self.AQM.agglen], spr[self.AQM.agglen + 1] = length & 0xFFFF, length >> 16
         return n
 
@@ -894,7 +907,16 @@ class TxEngine40(TxEngine):
 
 # ---- corerev 64 and later ----
 SPR_TXE65_FIFO_RDY = 0x3DE      # ucode65 0x01EC: its low byte, the FIFOs to pick from
-COND_TX_FRAME65 = 0x15          # ucode65 0x02EB: no FIFO picked without it
+# A TXOP: the ucode starts one with its AC's limit in SPR 0x115 (0x061C)
+# and ends it, 0 there, where the next exchange would not fit (0x0477,
+# 0x02FD); here 0x15 holds while SPR 0x115 is not 0
+COND_TXOP65, SPR_TXOP65 = 0x15, 0x115
+# MACCMD (SPR 0x047) bit 2, frames queued: ucode65 contends in software only
+# with it set (0x0373: the AC by EDCA at 0x12C1, its backoff to SPR 0x145 at
+# 0x12F9, the copy and hand-over from 0x037F) and clears it itself (0x0151).
+# The firmware writes it at its init and with its beacons (efw-full), b67
+# never, and b67's frames go out: here a frame queued sets it, a hypothesis
+SPR_MACCMD65, MACCMD65_QUEUED = 0x047, 0x0004
 TXE65_AFTER_TXH = 0x0200        # a copy from the MPDU, after the TX header (0x01C8)
 SPR_TXE65_DONE = 0x08E          # the frames done, a bit a slot, 1 clears (0x0809..0x080E)
 SPR_TXE65_FIFO = 0x3B3          # ucode65 0x0382: the FIFO it picked, in bits 12:8
@@ -915,32 +937,43 @@ BMC65_AGGREGATE, BMC65_UPDATE_BA, BMC65_CONSUME, BMC65_OTHER = 0x000F, 0x0080, 0
 SPR_TXE65_COPY, SPR_TXE65_COPY_LEN, SPR_TXE65_COPY_SHM = 0x3EC, 0x3EE, 0x3EF
 SPR_TXE65_RELEASE = 0x3B5
 SPR_TXE65_FIFOS, SPR_TXE65_FIFOS_ACK = 0x3B6, 0x214
+# The aggregate's limits ucode65 sets before a hand-over (0x1352..0x137D):
+# the most bytes, low and high, the lesser of the TX header's longest
+# A-MPDU and its longest time at its first rate; the most MPDUs less one in
+# bits 5:0 of AggParams and the block ack window less one in 13:8; the
+# shortest MPDU in bytes, of the density, in SPR 0x3C1 (not modelled)
+SPR_AQM65_MAXLEN = 0x3BE
+AQM65_WINDOW = 0x3F00
 TXE65_COPY_GO = 0x8000
+TXE65_SEND_MPDU = 0x8000        # SPR 0x320, each MPDU of a frame (0x06A8)
 WATCHED65 = WATCHED40 + (SPR_TXE65_FIFO, SPR_BMC65, SPR_TXE65_COPY, SPR_TXE65_RELEASE,
                          SPR_TXE65_FIFOS)
 # The AQM's SPRs as ucode65 uses them: the block ack bitmap it writes before
 # UpdateBA (0x1300..0x1303) with two SSNs (0x12FE, 0x12FF), the bitmap it
-# reads after (0x08B7..0x08BA), the MPDUs of a hand-over in 5:0 (0x0977); the
-# aggregate's parameters and length a guess from where it writes and adds
-# them (0x136F, 0x065A), its counters not known.
+# reads after (0x08B7..0x08BA), the MPDUs of a hand-over in bits 5:0 of
+# SPR 0x3C5 (0x0977, 0x13A7) and in SPR 0x3C6, its count of MPDUs left to
+# send (0x0642, 0x081D); the aggregate's length in SPR 0x3C7/0x3C8, which
+# it multiplies as 32 bits (0x139B..0x139D), a guess. Its counters not known.
 AQM65 = AqmSprs(fifo_rdy=SPR_TXE65_FIFO_RDY, descs=SPR_TXE40_DESCS, rcvdba=0x3B8,
-                bassn=0x3BC, refsn=0x3BD, aggparams=0x3BF, aggstats=0x3C5, agglen=0x3C6,
-                updba=0x3D8, ackcnt=None, conscnt=None)
+                bassn=0x3BC, refsn=0x3BD, aggparams=0x3C0, aggstats=0x3C5, agglen=0x3C7,
+                updba=0x3D8, ackcnt=None, conscnt=None, aggmpdus=0x3C6)
 
 
 class TxEngine65(TxEngine40):
     """The corerev 40+ engine with what ucode65 reads of it otherwise: the
-    ready FIFOs in SPR 0x3DE, the condition 0x15 where TXE0_STATUS bit 0
-    is (its other conditions are core.py's COND_MAP64), and SPR 0x093's
-    bit 9, a copy from the MPDU rather than from the TX header. Its main
-    loop picks a FIFO with all of them (0x02E3..0x02F6), writes it to SPR
-    0x3B3 in place of BMCCmd's bits 3:0, then copies the TX header (0x01BC,
-    124 bytes) and the MPDU's first bytes (0x01C8). BMCCmd is SPR 0x3B4
-    (SPR_BMC65), the AQM's SPRs AQM65's. At COND_TX_DONE the bit of the
-    slot in SPR 0x305 (0 for a frame alone, 0x0816) goes up in SPR 0x08E,
-    which the ucode reads for the frames done (0x0809). With SPR 0x200 set
-    the copy is SPR_TXE65_COPY's. A model, from where the ucode reads and
-    writes them, like TxEngine40's."""
+    ready FIFOs in SPR 0x3DE, MACCMD bit 2 (MACCMD65_QUEUED) for its EDCA,
+    a TXOP's condition 0x15 (the rest are core.py's COND_MAP64), and SPR
+    0x093's bit 9, a copy from the MPDU rather than from the TX header. The
+    ucode writes the FIFO it picked to SPR 0x3B3 in place of BMCCmd's bits
+    3:0, copies the TX header (0x01BC, 124 bytes) and the MPDU's first bytes
+    (0x01C8), sets the aggregate's limits (agg_limits()) and hands it over
+    in SPR 0x3B4 (SPR_BMC65); the AQM's SPRs are AQM65's. It starts each
+    MPDU with SPR 0x320 = 0x8000; after the last one of the aggregate a
+    response is due. At COND_TX_DONE the bit of the slot in SPR 0x305 (0
+    for a frame alone, 0x0816) goes up in SPR 0x08E, which the ucode reads
+    for the frames done (0x0809). With SPR 0x200 set the copy is
+    SPR_TXE65_COPY's. A model, from where the ucode reads and writes them,
+    like TxEngine40's."""
 
     WATCHED = WATCHED65
     AQM = AQM65
@@ -949,11 +982,33 @@ class TxEngine65(TxEngine40):
     def __init__(self, chip):
         super().__init__(chip)
         self.copied = [False] * FIFOS   # a copy of the head frame, none handed over
+        self.agg_mpdus = 0              # the MPDUs of the last hand-over
+        self.mpdus_sent = 0             # and those of them sent
 
     def copy(self, fifo, start, count, addr, value):
         if fifo is not None and fifo < FIFOS and not self.fetched[fifo]:
             self.copied[fifo] = True
         super().copy(fifo, start, count, addr, value)
+
+    def tx_frame(self, fifo, data, epoch=False):
+        """A frame and its AQM descriptor's epoch (bit 16), which goes where
+        TxEngine40 reads one, the offload header's byte 2."""
+        if epoch:
+            data = bytearray(data)
+            data[2] |= TOE_EPOCH
+        spr = self.chip.m.spr
+        spr[SPR_MACCMD65] = spr.get(SPR_MACCMD65, 0) | MACCMD65_QUEUED
+        super().tx_frame(fifo, bytes(data))
+
+    def aggregate(self, fifo):
+        self.agg_mpdus, self.mpdus_sent = super().aggregate(fifo), 0
+        return self.agg_mpdus
+
+    def agg_limits(self):
+        spr = self.chip.m.spr
+        params = spr.get(self.AQM.aggparams, 0)
+        count = min(params & 0x3F, (params & AQM65_WINDOW) >> 8) + 1
+        return count, spr.get(SPR_AQM65_MAXLEN, 0) | spr.get(SPR_AQM65_MAXLEN + 1, 0) << 16
 
     def aqm_update(self, fifo, consume):
         """A frame the ucode drops after its header's copy (its status
@@ -974,8 +1029,8 @@ class TxEngine65(TxEngine40):
 
     def held(self):
         held = super().held()
-        if self.chip.m.spr.get(SPR_TXE0_STATUS, 0) & TXE0_STATUS_FRAME:
-            held = held | {COND_TX_FRAME65}
+        if self.chip.m.spr.get(SPR_TXOP65, 0):
+            held = held | {COND_TXOP65}
         return held
 
     def service(self, n, value):
@@ -991,6 +1046,16 @@ class TxEngine65(TxEngine40):
                 self.bmc(cmd, self.cur)
             spr[SPR_BMC65] = value & ~(BMC65_AGGREGATE | BMC65_UPDATE_BA | BMC65_CONSUME |
                                        BMC65_OTHER)
+            return
+        if n == SPR_TXE40_SEND and value == TXE65_SEND_MPDU and self.agg_mpdus:
+            # the response timeout from the end of the last MPDU
+            self.mpdus_sent += 1
+            q = self.fifos[self.cur] if self.cur is not None else None
+            if self.mpdus_sent == self.agg_mpdus and q and self.chip.mhz:
+                first = q[self.fetched[self.cur] - self.agg_mpdus]
+                self.log.append((self.chip.clock, f"FIFO {self.cur} -> PHY, {self.agg_mpdus} MPDU(s)"))
+                if len(first) > AC_TXH_LEN + 4 and not first[AC_TXH_LEN + 4] & 1:
+                    self.ack_wait()
             return
         if n == SPR_TXE65_COPY:
             if value & TXE65_COPY_GO:
