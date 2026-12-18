@@ -46,6 +46,11 @@ FIFO: the TX header in the firmware's format, then the frame.
                  template RAM cell at the pointer in SPR 0x0A8 (ucode30_mimo
                  0x03E6..0x03EC); on which of the two the hardware stores
                  the cell is not known.
+  FRAME_CNT      SPR 0x091 (d11.h's xmtfifo_frame_cnt, corerev 16+): the frames
+                 in the FIFO the engine reads. Which FIFO it counts is a
+                 hypothesis; 784.2's ucode30_mimo sends the next member of an
+                 A-MPDU only with more than one there (0x0575), and the
+                 RT-AC56U reads 0x19 at HT20 and 0 at HT40+ while uploading.
   TX_STATUS0     a write with bit 0 set queues SPR_TX_STATUS0..3 as the two
                  words b43 reads from XMITSTAT_0/1: STATUS1 << 16 | STATUS0,
                  STATUS3 << 16 | STATUS2 (`status`).
@@ -66,6 +71,34 @@ Measured black-box on the RT-AC56U (corerev 30 and 42), for every core:
                  comes at the frame's end. Not on corerev 24 (core.py's
                  CRYPTO24), nor for a frame from template RAM, which does
                  not come through the DMA, a hypothesis.
+
+A-MPDUs of the host's MPDUs (784.2's ucode30_mimo with HOSTF3 bit 6 clear,
+the mode b43-next and wl 6.37 both leave it in): the ucode writes SPR 0x0B8
+(A-MPDU control) before it hands each member to the PHY, 0x080A for the
+first, 0x000B for one in the middle, bit 3 cleared for the last (0x0476,
+0x047C, 0x0489), 0x000C after COND_TX_POWER once the next member is queued
+(0x0587). It waits for COND_TX_POWER twice for each member: after the
+launch (0x054C, or the main loop's 0x0088) and after it took the member off
+the FIFO and copied the next one's TX header (0x0594), with no other way out
+of either wait. A hypothesis for what raises them, `launch_member()`:
+  - a member launched with bit 3 set streams its MPDU in its delimiter,
+    then its padding to 4 bytes and the null delimiters of its TX header
+    (byte 51, brcmsmac's AMPDU_FBR_NULL_DELIM of RTSPLCPFallback), at the
+    rate of the first member's HT-SIG; COND_TX_POWER as its MPDU starts to
+    stream, the engine having taken it (A);
+  - COND_TX_POWER again once the next member is the FIFO's head (FIFO_CMD's
+    TXDONE took this one off), the engine ready to take it (B);
+  - the next member must be handed over by `ampdu_slack_us` after the tail's
+    end: otherwise the PHY has run out of data, a TX underflow ends the
+    PPDU, and no COND_TX_POWER or COND_TX_DONE comes. With B at the tail's
+    end instead the model's ucode30_mimo hands the next member over 4.5 us
+    after it (L195..L258), which no PPDU could wait out;
+  - a member launched with bit 3 clear ends the PPDU, COND_TX_POWER and
+    COND_TX_DONE after it as after a frame alone, and the Block Ack is
+    awaited.
+`roles` holds, for each entry of sent, ("more", end) for a member others
+follow, ("last", end) for the one that ends an A-MPDU, end the clock its MPDU
+ends on the air, None for a frame alone.
 
 TX timing: a frame launched before SIFS has passed since the end of a
 received frame goes on the air then (hold()): every ucode launches its ACK
@@ -107,6 +140,7 @@ from dataclasses import dataclass
 SPR_TX_STATUS0, SPR_TXE0_STATUS = 0x08C, 0x087
 TXE0_STATUS_FRAME = 0x0001
 SPR_TXE0_FIFO_CMD, SPR_TXE0_FIFO_RDY = 0x0A0, 0x0A3
+SPR_TXE0_FRAME_CNT = 0x091
 SPR_TXE0_SELECT, SPR_TXE0_TX_COUNT, SPR_TXE0_TX_SHM_ADDR = 0x0B4, 0x0B5, 0x0B6
 FIFO_CMD_TXDONE, FIFO_CMD_COPY = 0x2000, 0x4000
 SELECT_DST, SELECT_DST_SHM, SELECT_DST_PHY, SELECT_DST_DISCARD = 0x3, 0x1, 0x2, 0x3
@@ -122,7 +156,12 @@ SPR_WEP_CTL = 0x1E0
 PHY_TXERR = 0x007               # AC-PHY: the latched TX errors, write 1 to clear
 TXERR_UNDERFLOW, TXERR_OTHER = 0x2000, 0x0020
 COND_TX_POWER, COND_TX_DONE, COND_TX_UNDERFLOW, COND_TX_PHYERR = 0x21, 0x22, 0x2B, 0x2D
-WATCHED = (SPR_TXE0_FIFO_CMD, SPR_TXE0_SELECT, SPR_TX_STATUS0, *TPL_DATA)
+SPR_TXE0_AMPDU = 0x0B8          # 784.2's A-MPDU control: 0x080A first, 0x000B middle, bit 3 off last
+AMPDU_MORE = 0x0008             # its bit 3: a member follows the one launched
+TXH_NULL_DELIM = 51             # TX header byte: the null delimiters after an A-MPDU member
+AMPDU_DELIM = 4                 # bytes of an MPDU delimiter
+FCS_LEN = 4
+WATCHED = (SPR_TXE0_FIFO_CMD, SPR_TXE0_SELECT, SPR_TX_STATUS0, *TPL_DATA, SPR_TXE0_AMPDU)
 TXH_MAC_ACK = 0x01              # b43_txhdr mac_ctl: an immediate ACK wanted (pre-40)
 SPR_TXE0_PHY_CTL = 0x086        # the PHY control word the frame goes out with (phyctl.py)
 PHY_CTL_ENC, PHY_CTL_SHORTPRMBL = 0x0003, 0x0010    # b43's B43_TXH_PHY_ENC, _SHORTPRMBL
@@ -131,6 +170,8 @@ PLCP_LEN = 6                    # the PLCP bytes before an entry of sent's PSDU
 OFDM_MBPS = {0xB: 6, 0xF: 9, 0xA: 12, 0xE: 18, 0x9: 24, 0xD: 36, 0x8: 48, 0xC: 54}
 CCK_SIGNAL = (0x0A, 0x14, 0x37, 0x6E)   # 1, 2, 5.5, 11 Mb/s
 HT_BITS = (26, 52, 78, 104, 156, 208, 234, 260)   # data bits per symbol, MCS 0..7, 20 MHz
+HT_BITS40 = (54, 108, 162, 216, 324, 432, 486, 540)
+HTSIG1_BW40, HTSIG2_SGI = 0x80, 0x80
 HT_LTFS = {1: 1, 2: 2, 3: 4, 4: 4}     # HT-LTFs of N spatial streams, after L-STF..HT-STF
 # no ACK within SIFS + a slot + the PHY's RX start delay after the end of a
 # frame that wants one: COND_RX_RSPTMOUT (0x23; the ucode counts it in
@@ -158,8 +199,20 @@ def air_us(plcp, phy_ctl):
         mcs, length = plcp[0] & 0x7F, plcp[1] | plcp[2] << 8
         streams = mcs // 8 + 1
         pre = 20 + 8 + 4 + 4 * HT_LTFS[streams]
-        return pre, pre + 4 * -(-(22 + 8 * length) // (HT_BITS[mcs % 8] * streams))
+        symbols = -(-(22 + 8 * length) // ht_bits(plcp))
+        return pre, pre + (symbols * 18 + 4) // 5 if plcp[3] & HTSIG2_SGI else pre + 4 * symbols
     return None
+
+
+def ht_bits(plcp):
+    """Data bits per OFDM symbol of an HT frame from its HT-SIG (htsig())."""
+    mcs = plcp[0] & 0x7F
+    table = HT_BITS40 if plcp[0] & HTSIG1_BW40 else HT_BITS
+    return table[mcs % 8] * (mcs // 8 + 1)
+
+
+def ht_bits_per_us(plcp):
+    return ht_bits(plcp) / (3.6 if plcp[3] & HTSIG2_SGI else 4.0)
 
 
 def htsig_crc(bits):
@@ -191,6 +244,18 @@ def ampdu_delimiter(length):
     word = (length & 0xFFF) << 4 | (length >> 12 & 3) << 2
     crc = htsig_crc([word >> i & 1 for i in range(16)])
     return struct.pack("<HBB", word, sum(b << i for i, b in enumerate(crc)), AMPDU_DELIM_SIG)
+
+
+@dataclass
+class AmpduTx:
+    bits_per_clock: float       # the PPDU's rate, from the first member's HT-SIG
+    air_from: int               # clock its preamble starts
+    data_start: int = 0         # clock the member last handed over starts its MPDU
+    data_end: int = 0           # and ends it
+    tail_end: int = 0           # and its padding and null delimiters
+    deadline: int = 0           # the clock by which the next member must come
+    popped: bool = False        # the member is off the FIFO, the next at its head
+    handed: bool = False        # COND_TX_POWER (B) raised for the next member
 
 
 @dataclass
@@ -285,6 +350,10 @@ class TxEngine:
         self.ack_due = None         # clock by which the sent frame's ACK must start
         self.ack_rx = 0             # RX engine log entries before that send
         self.streaming = None       # (from, to) clock a FIFO's frame streams its data
+        self.air_span = None        # (from, to) clock the frame launched last is on the air
+        self.roles = []             # for each entry of sent: None, ("more" or "last", end) for A-MPDU members
+        self.ampdu = None           # the A-MPDU going out: AmpduTx
+        self.ampdu_slack_us = 0.0   # a hypothesis: how long the PHY waits for the next member
         self.missed = False         # the frame launched last had no response in time
 
     # ---- the host side ----
@@ -308,6 +377,7 @@ class TxEngine:
         spr[SPR_TXE0_FIFO_RDY] = spr.get(SPR_TXE0_FIFO_RDY, 0) & ~0xFF | rdy
         spr[SPR_TXE0_STATUS] = spr.get(SPR_TXE0_STATUS, 0) & ~TXE0_STATUS_FRAME | \
             (TXE0_STATUS_FRAME if rdy else 0)
+        spr[SPR_TXE0_FRAME_CNT] = len(self.fifos[self.cur]) if self.cur is not None else 0
 
     # ---- time ----
     def busy(self):
@@ -323,8 +393,9 @@ class TxEngine:
         if self.busy_until is not None and c.clock >= self.busy_until:
             self.busy_until = None
         while self.streams and c.clock >= self.streams[0][0]:
-            _at, clock, fifo, chunk = self.streams.pop(0)
-            self.sent.append((clock, fifo, self.modified(chunk), c.m.spr.get(SPR_TXE0_WM0, 0)))
+            _at, clock, fifo, chunk, role = self.streams.pop(0)
+            self.to_sent(clock, fifo, chunk, role)
+        self.ampdu_tick()
         if self.streaming is not None and c.clock >= self.streaming[0]:
             if c.clock >= self.streaming[1]:
                 self.streaming = None
@@ -368,6 +439,7 @@ class TxEngine:
         end = whole or start
         self.missed = False
         self.streaming = (c.clock + hold + pre, c.clock + hold + end) if from_fifo and end else None
+        self.air_span = (c.clock + hold, c.clock + hold + end) if end else None
         if c.tx:
             c.pending.append((c.steps + hold + whole + start, COND_TX_POWER))
             c.pending.append((c.steps + hold + whole + done, COND_TX_DONE))
@@ -407,7 +479,8 @@ class TxEngine:
         response awaited."""
         c = self.chip
         c.pending = [p for p in c.pending if p[1] not in (COND_TX_POWER, COND_TX_DONE)]
-        self.ack_due, c.launched, self.streaming = None, False, None
+        self.ack_due, c.launched, self.streaming, self.air_span = None, False, None, None
+        self.ampdu = None
         c.phy.latch(PHY_TXERR, err)
         if err & TXERR_UNDERFLOW:
             c.events.add(COND_TX_UNDERFLOW)
@@ -426,8 +499,11 @@ class TxEngine:
             fifo = value >> 8 & 0x7
             if value & FIFO_CMD_COPY:
                 self.cur, self.pos = fifo, 0
+                self.publish()
             if value & FIFO_CMD_TXDONE and self.fifos[fifo]:
                 self.fifos[fifo].pop(0)
+                if self.ampdu is not None:
+                    self.ampdu.popped = True
                 if self.cur == fifo:
                     self.pos = 0
                 self.publish()
@@ -440,6 +516,8 @@ class TxEngine:
             w1 = (spr.get(SPR_TX_STATUS0 + 3, 0) << 16) | spr.get(SPR_TX_STATUS0 + 2, 0)
             self.log.append((c.clock, f"TX status {w0:08x} {w1:08x}"))
             self.report(TxStatus((w0, w1), c.clock))
+        elif n == SPR_TXE0_AMPDU:
+            self.log.append((c.clock, f"A-MPDU control {value:#06x}"))
         elif n in TPL_DATA:
             addr, half = c.m.spr.get(SPR_TXE0_TPL_PTR, 0) & ~3, 16 * TPL_DATA.index(n)
             c.template.write(addr, c.template.read(addr) & ~(0xFFFF << half) | value << half)
@@ -478,6 +556,58 @@ class TxEngine:
         c = self.chip
         return c.m.spr.get(SPR_TXE0_PHY_CTL) if c.hw.corerev < 40 else None
 
+    def launch_member(self, fifo, chunk, ndelim):
+        """An A-MPDU member handed to the PHY (the class docstring's
+        hypothesis)."""
+        c = self.chip
+        more = bool(c.m.spr.get(SPR_TXE0_AMPDU, 0) & AMPDU_MORE)
+        a = self.ampdu
+        if a is None:
+            pre = self.air(self.modified(chunk))[0]
+            start = c.clock + self.hold()
+            a = self.ampdu = AmpduTx(bits_per_clock=ht_bits_per_us(chunk[:PLCP_LEN]) / c.mhz,
+                                     air_from=start)
+            data_start = start + pre
+        else:
+            data_start = max(c.clock, a.tail_end)
+            self.log.append((c.clock, f"A-MPDU: member handed over {(c.clock - a.tail_end) / c.mhz:+.2f} us "
+                             f"from the tail's end, {(a.tail_end - a.data_start) / c.mhz:.2f} us "
+                             f"after the one before started"))
+        mpdu = len(chunk) - PLCP_LEN + FCS_LEN
+        tail = (-mpdu % 4 + AMPDU_DELIM * ndelim) if more else 0
+        a.data_start = data_start
+        a.data_end = data_start + int((AMPDU_DELIM + mpdu) * 8 / a.bits_per_clock)
+        a.tail_end = a.data_end + int(tail * 8 / a.bits_per_clock)
+        a.popped = a.handed = False
+        a.deadline = a.tail_end + int(self.ampdu_slack_us * c.mhz)
+        self.streams.append((data_start, data_start, fifo, chunk, ("more" if more else "last", a.data_end)))
+        self.streams.sort(key=lambda s: s[0])
+        self.streaming = (data_start, a.data_end)
+        self.air_span = (a.air_from, a.tail_end)
+        self.missed = False
+        _ifs, start_delay, done_delay = c.tx or (0, 0, 0)
+        if more:
+            c.pending.append((c.steps + data_start - c.clock, COND_TX_POWER))
+            return
+        c.pending.append((c.steps + a.data_end - c.clock + start_delay, COND_TX_POWER))
+        c.pending.append((c.steps + a.data_end - c.clock + done_delay, COND_TX_DONE))
+        self.ack_wait(a.data_end - c.clock + done_delay)
+        self.ampdu = None
+
+    def ampdu_tick(self):
+        """COND_TX_POWER (B) once the next member is the FIFO's head; a TX
+        underflow if it has not been handed over by the deadline."""
+        a, c = self.ampdu, self.chip
+        if a is None:
+            return
+        if a.popped and not a.handed:
+            a.handed = True
+            c.pending.append((c.steps, COND_TX_POWER))
+        if c.clock >= a.deadline:
+            self.log.append((c.clock, f"A-MPDU: no member {(c.clock - a.tail_end) / c.mhz:.2f} us "
+                             f"after the tail, {'next queued' if a.popped else 'none queued'}"))
+            self.fault(TXERR_UNDERFLOW)
+
     def on_air(self, fifo, chunk):
         """chunk handed to the PHY now: into sent, with the clock it goes on
         the air, once its data streams."""
@@ -485,9 +615,13 @@ class TxEngine:
         pre = self.air(self.modified(chunk))[0]
         start = c.clock + self.hold()
         if pre:
-            self.streams.append((start + pre, start, fifo, chunk))
+            self.streams.append((start + pre, start, fifo, chunk, None))
         else:
-            self.sent.append((start, fifo, self.modified(chunk), c.m.spr.get(SPR_TXE0_WM0, 0)))
+            self.to_sent(start, fifo, chunk, None)
+
+    def to_sent(self, clock, fifo, chunk, role):
+        self.roles.append(role)
+        self.sent.append((clock, fifo, self.modified(chunk), self.chip.m.spr.get(SPR_TXE0_WM0, 0)))
 
     def template_chunk(self):
         """TX_COUNT bytes of template RAM from the template TX pointer."""
@@ -526,12 +660,14 @@ class TxEngine:
             # header); FIFO_CMD's COPY rewinds.
             if fifo != self.cur:
                 self.cur, self.pos = fifo, 0
+                self.publish()
             return
         q = self.fifos[fifo]
         if not q:
             return
         if fifo != self.cur:
             self.cur, self.pos = fifo, 0
+            self.publish()
         frame = q[0]
         spr = c.m.spr
         count = spr.get(SPR_TXE0_TX_COUNT, 0) if value & SELECT_USE_TXCNT else len(frame) - self.pos
@@ -539,11 +675,14 @@ class TxEngine:
         if dst == SELECT_DST_SHM:
             self.to_shm(chunk, f"FIFO {fifo}")
         elif dst == SELECT_DST_PHY:
-            sent = self.modified(chunk)
-            self.on_air(fifo, chunk)
-            if frame[0] & TXH_MAC_ACK:
-                self.ack_wait(self.done_steps(sent))
-            self.launch(sent, from_fifo=True)
+            if self.ampdu is not None or spr.get(SPR_TXE0_AMPDU, 0) & AMPDU_MORE:
+                self.launch_member(fifo, chunk, frame[TXH_NULL_DELIM])
+            else:
+                sent = self.modified(chunk)
+                self.on_air(fifo, chunk)
+                if frame[0] & TXH_MAC_ACK:
+                    self.ack_wait(self.done_steps(sent))
+                self.launch(sent, from_fifo=True)
             self.log.append((c.clock, f"FIFO {fifo} -> PHY, {len(chunk)} bytes"))
         else:
             self.log.append((c.clock, f"FIFO {fifo} skip {len(chunk)} bytes"))
@@ -1110,6 +1249,7 @@ class TxEngine65(TxEngine40):
             self.on_ppdu_phy = c.m.spr.get(SPR_TXE0_PHY_CTL, 0)
             self.ppdu_start = c.clock + self.hold()
             plcp, psdu, _ends = self.on_ppdu
+            self.roles.append(None)
             self.sent.append((self.ppdu_start, self.cur, plcp + psdu,
                               c.m.spr.get(SPR_TXE0_WM0, 0)))
             self.log.append((c.clock, f"FIFO {self.cur} -> PHY, {self.agg_mpdus} MPDU(s), "

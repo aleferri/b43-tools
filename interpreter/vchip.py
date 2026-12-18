@@ -803,23 +803,23 @@ class Chip:
         return SIFS_5G_US if five else SIFS_US
 
     def tx_schedule(self, loc, old, new):
-        """COND_TX_NOW the model's IFS delay after TXE0_CTL bit 0 is set;
-        after a frame had no response, with bit 0 still set, DIFS and the
-        backoff slots the ucode writes to SPR_IFS_BKOFFDELAY after it
-        (832.127: 3 there, then the retransmission), the slot time from
-        SPR_IFS_SLOT as b43_set_slot_time() writes it."""
+        """COND_TX_NOW the model's IFS delay after TXE0_CTL bit 0 is set, and
+        again after each COND_TX_DONE while it stays set (tx_rearm()); bit 0
+        cleared drops one on its way. After a frame had no response, with bit
+        0 still set, DIFS and the backoff slots the ucode writes to
+        SPR_IFS_BKOFFDELAY after it (832.127: 3 there, then the
+        retransmission), the slot time from SPR_IFS_SLOT as
+        b43_set_slot_time() writes it."""
         ifs, start, done = self.tx
         if loc == ("spr", SPR_IFS_BKOFFDELAY) and self.txe is not None and self.txe.missed and \
                 self.mhz and self.m.spr.get(SPR_TXE0_CTL, 0) & 1 and not self.launched and \
                 not any(p[1] == COND_TX_NOW for p in self.pending):
             self.txe.missed = False
-            slot = self.m.spr.get(SPR_IFS_SLOT, 0) - IFS_SLOT_BASE
-            slot = slot if 0 < slot < 64 else 9
-            self.pending.append((self.steps + (self.sifs_us() + (2 + new) * slot) * self.mhz,
-                                 COND_TX_NOW))
+            self.pending.append((self.steps + self.contention(new), COND_TX_NOW))
         elif loc == ("spr", SPR_TXE0_CTL):
             if not new & 1:
                 self.launched = False
+                self.pending = [p for p in self.pending if p[1] != COND_TX_NOW]
             elif not old & 1 or not (self.launched or
                                      any(p[1] == COND_TX_NOW for p in self.pending)):
                 self.pending.append((self.steps + ifs, COND_TX_NOW))
@@ -893,10 +893,33 @@ class Chip:
                     self.launched = True
                 elif p[1] == COND_TX_DONE:
                     self.launched = False
+                    self.tx_rearm()
                 if self.txe is not None and not self.txe.due(p[1]):
                     continue
                 self.events.add(p[1])
                 self.recorder.tx_condition(p[1])
+
+    def contention(self, backoff):
+        """PSM instructions of DIFS and `backoff` slots, the slot time from
+        SPR_IFS_SLOT as b43_set_slot_time() writes it."""
+        slot = self.m.spr.get(SPR_IFS_SLOT, 0) - IFS_SLOT_BASE
+        slot = slot if 0 < slot < 64 else 9
+        return (self.sifs_us() + (2 + backoff) * slot) * self.mhz
+
+    def tx_rearm(self):
+        """The end of the chip's own frame with TXE0_CTL bit 0 still set and a
+        frame queued: the IFS count starts again and COND_TX_NOW follows it,
+        DIFS and the backoff in SPR_IFS_BKOFFDELAY on.
+        784.2's ucode30_mimo clears the bit only when a frame's PLCP comes
+        (0x0092, 0x0783); after a frame that wants no response it keeps it
+        and naps until COND_TX_NOW with the next frame queued. A hypothesis
+        on the hardware's IFS engine; with nothing queued (after a beacon)
+        a COND_TX_NOW stops the ucode's beacons here."""
+        if self.tx and self.txe is not None and any(self.txe.fifos) and \
+                self.m.spr.get(SPR_TXE0_CTL, 0) & 1 and \
+                not any(p[1] == COND_TX_NOW for p in self.pending):
+            self.pending.append((self.steps + self.contention(self.m.spr.get(SPR_IFS_BKOFFDELAY, 0)),
+                                 COND_TX_NOW))
 
     def medium_busy(self):
         """A frame on the air, or an A-MPDU with members still to come."""

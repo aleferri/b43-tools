@@ -306,6 +306,7 @@ FIFOCTL1_PUSH, FIFOCTL1_DROP, FIFOCTL1_PAD = 0x0001, 0x0010, 0x0020
 FIFOCTL1_SUSPEND = 0x0004       # the response's RX suspend pulse (0x0004, 0), push_hold
 PUSH_HOLD_BYTES, PUSH_HOLD_KEPT = 1232, 506    # push_hold: bytes until the hold ends, bytes then kept
 MEMBER_HELD = 4                 # bytes of an A-MPDU member before it can be dropped, a model
+DEFER_SLOT_US = 9               # the slot time a peer counts DIFS with
 FIFOCTL1_STREAM = 0x0080        # the frame leaves the RX buffer as it arrives (rx_buffer)
 FIFOCTL1_RESTART = 0x0040       # corerev 40+, written while the frame streams: the copy restarts (restart40)
 FIFOCTL1_SET40, FIFOCTL1_TAKEN40, FIFOCTL1_HELD40 = 0x0800, 0x20D0, 0x0404
@@ -340,6 +341,7 @@ class RxFrame:
     member: bool = False        # an A-MPDU member after the first: no PLCP event
     eof: bool = None            # corerev 40+: a VHT PPDU of one MPDU: its delimiter's EOF (True: an S-MPDU), None: as a frame alone
     behind_ok: tuple = ()       # A-MPDU: the FCS verdicts of the MPDUs `behind`, good where it is shorter
+    response: bool = False      # an ACK, CTS or Block Ack SIFS after the chip's frame: never deferred
 
     def air(self):
         """From the first bit to the last, in microseconds."""
@@ -452,6 +454,28 @@ class RxEngine:
     def on_air(self):
         return self.chip.clock < self.air_end
 
+    def chip_transmits(self):
+        """The chip's own frame is on the air, its preamble on (txe.py's
+        air_span), or an A-MPDU of its own still has members to come."""
+        txe = self.chip.txe
+        if txe is None:
+            return False
+        if txe.ampdu is not None:
+            return True
+        return txe.air_span is not None and txe.air_span[0] <= self.chip.clock < txe.air_span[1]
+
+    def defer(self):
+        """The peer senses the chip's frame and holds its own frame back to
+        DIFS after its end, as CSMA/CA has it (no backoff drawn)."""
+        c = self.chip
+        at, f = self.queue.pop(0)
+        end = max(c.clock, c.txe.ampdu.tail_end) if c.txe.ampdu is not None \
+            else c.txe.air_span[1]
+        later = end + int((c.sifs_us() + 2 * DEFER_SLOT_US) * c.mhz)
+        self.queue.append((later, f))
+        self.queue.sort(key=lambda q: q[0])
+        self.log.append((c.clock, f"deferred to {later / c.mhz:.1f} us, the chip transmits"))
+
     def busy(self):
         return bool(self.queue) or self.frame is not None or self.fifo_busy_until is not None
 
@@ -523,6 +547,9 @@ class RxEngine:
         if self.frame is None and not self.queue:
             return
         if self.frame is None and self.queue and self.queue[0][0] <= c.clock and not self.on_air():
+            if not self.queue[0][1].response and self.chip_transmits():
+                self.defer()
+                return
             at, f = self.queue.pop(0)
             self.start(max(at, self.air_end), f)
         f = self.frame
