@@ -51,7 +51,7 @@ the chip is a node on Revèrbd's air (airport.py). With
 --ssb-ids an SSB chip's cores identify themselves and reset (ssbagent.py).
 
     boardd.py --socket PATH (--trace MMIOTRACE | --dump BPDUMP [--rom FILE])
-              [--chip NAME | --bus FILE] [--host-core ADDR]
+              [--chip NAME | --bus FILE] [--srom FILE] [--host-core ADDR]
               [--bar-size N] [--pcie-gen 1|2] [--d11 ADDR --corerev N]
               [--station MARK [--station-mcs N --station-bw 20|40 ...]]
               [--ap [--ap-ssid SSID --ap-wmm [TXOPS] --ap-brcm FLAGS ...]]
@@ -124,6 +124,11 @@ def first_read(rp, off, bits):
     return q[0] if q else 0
 
 
+def read_words(path):
+    with open(path) as f:
+        return [int(w, 16) for line in f for w in line.split("#")[0].split()]
+
+
 def make_board(args, fallback):
     """The board of the options. The D11 core is the virtual chip, with DMA,
     its PHY and radio answering the host from the capture for what they do
@@ -133,6 +138,8 @@ def make_board(args, fallback):
         busfile.apply(args, busfile.load(args.bus))
     if args.chip is not None:
         chip = backplane.CHIPS[args.chip]
+        if args.srom is not None:
+            chip = backplane.CHIPS[args.chip] = dict(chip, srom_words=read_words(args.srom))
         radio_id, radio_regs = chip.get("radio", (None, None))
         phy_regs = chip.get("phy")
         if args.host_core is None:
@@ -205,6 +212,9 @@ def add_options(ap):
                     help="the chip's backplane from a bus file (busfile.py), in place of "
                     "--chip, or of --ssb-ids for an SSB chip")
     ap.add_argument("--rom", help="with --chip: the contents of the chip's ROM")
+    ap.add_argument("--srom", metavar="FILE",
+                    help="with --chip or --bus: the board's SROM, its 16-bit words in hex, "
+                    "which ChipCommon serves from 0x800")
     ap.add_argument("--host-core", type=lambda x: int(x, 0))
     ap.add_argument("--bar-size", type=lambda x: int(x, 0), default=0x4000)
     ap.add_argument("--d11-offset", type=lambda x: int(x, 0), default=0, metavar="OFF",

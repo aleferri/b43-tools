@@ -351,8 +351,9 @@ class ChipCommon(Pmu):
     a capture of it can start, the chip status where the chip gives it (a
     capture reads 0x2C under the EROM's window too), the core clock status,
     the OTP's ready bit where the chip names the PMU resource that powers
-    the OTP, the PMU (Pmu), and the first UART where caps counts one: what
-    the chip's CPU sends it is in console. The rest is the capture's."""
+    the OTP, the PMU (Pmu), the first UART where caps counts one (what
+    the chip's CPU sends it is in console), and the board's SROM where the
+    chip has srom_words (boardd.py --srom). The rest is the capture's."""
     READONLY = Pmu.READONLY | {0x000, 0x004, 0x0AC, 0x0FC}
     MODELLED = Pmu.MODELLED | {0x000, 0x004, 0x0AC, 0x0FC, 0x1E0}
     UART = range(0x300, 0x308)
@@ -370,6 +371,15 @@ class ChipCommon(Pmu):
         if self.otp_res is not None:
             self.MODELLED = self.MODELLED | {0x010}
             self.READONLY = self.READONLY | {0x010}
+        self.srom = list(chip.get("srom_words", ()))
+        if self.srom:
+            # bcma's external SPROM: CAP_SPROM, SROM_CONTROL's present bit
+            # and the words from 0x800
+            self.regs[0x004] |= 0x40000000
+            self.regs[0x190] = 0x1
+            words = set(range(0x800, 0x800 + 2 * len(self.srom), 2))
+            self.MODELLED = self.MODELLED | {0x190} | words
+            self.READONLY = self.READONLY | {0x190} | words
         self.console = bytearray()
         if chip["caps"] & 3:
             self.MODELLED = self.MODELLED | set(self.UART)
@@ -389,6 +399,9 @@ class ChipCommon(Pmu):
             return ccs | CCS_ALPAVAIL | CCS_HTAVAIL | on_ht
         if off == 0x010:
             return OTPS_READY if self.read(0x60C) & 1 << self.otp_res else 0
+        if self.srom and 0x800 <= off < 0x800 + 2 * len(self.srom):
+            i = (off - 0x800) // 2
+            return self.srom[i] | (self.srom[i + 1] << 16 if i + 1 < len(self.srom) else 0)
         return super().read(off)
 
 
