@@ -1101,10 +1101,14 @@ class TxEngine40(TxEngine):
 
 # ---- corerev 64 and later ----
 SPR_TXE65_FIFO_RDY = 0x3DE      # ucode65 0x01EC: its low byte, the FIFOs to pick from
-# A TXOP: the ucode starts one with its AC's limit in SPR 0x115 (0x061C)
-# and ends it, 0 there, where the next exchange would not fit (0x0477,
-# 0x02FD); here 0x15 holds while SPR 0x115 is not 0
-COND_TXOP65, SPR_TXOP65 = 0x15, 0x115
+# A TXOP: the ucode starts one with its AC's limit in SPR 0x115 (0x061C),
+# in us as b67 and the firmware give it, and the TSF's low half in SPR 0x112
+# (0x061B), and ends it, 0 there, where the next exchange would not fit
+# (0x0477, 0x02FD); here 0x15 holds while SPR 0x115 is not 0 and the TSF is
+# not that far past SPR 0x112. Without the limit's end the ucode, which
+# contends for a queued frame only out of a TXOP (0x0197), never sends one
+# after a TXOP that no exchange ended
+COND_TXOP65, SPR_TXOP65, SPR_TXOP65_START = 0x15, 0x115, 0x112
 # MACCMD (SPR 0x047) bit 2, frames queued: ucode65 contends in software only
 # with it set (0x0373: the AC by EDCA at 0x12C1, its backoff to SPR 0x145 at
 # 0x12F9, the copy and hand-over from 0x037F) and clears it itself (0x0151).
@@ -1140,10 +1144,50 @@ SPR_AQM65_MAXLEN = 0x3BE
 AQM65_WINDOW = 0x3F00
 TXE65_COPY_GO = 0x8000
 SPR_TXE65_RATE = 0x351          # the TX header's rate block being sent (0x02CC..0x02D4)
+# What goes to the PHY at SPR 0x320 = 0x8000 outside an aggregate: ucode65
+# sets it in SPR 0x093 with bit 10 (TXE40_SENDING), and with bit 8 from
+# template RAM at the byte address of SPR 0x093's bits 6:0 above SPR
+# 0x094's 8:0 (0x0A42..0x0A45), SPR 0x095 bytes; without bit 8 a FIFO, in
+# bits 6:0 (0x06A5, 0x06A7). The beacon is a template's (0x05A5..0x05B4:
+# 0x200 or 0x480, past its 12 bytes, its length less them), its PLCP the
+# template's first 6 bytes, which it moves to SPR 0x323..0x325; a response
+# comes from address 0 with SPR 0x095 its MPDU's bytes, 10 for an ACK or a
+# CTS, 16 for an RTS, 28 for a block ack (0x0521, 0x0536, 0x0540), whose
+# fields the ucode writes to SPR 0x0E0 on: the frame control, the duration,
+# the RA (0x09F0..0x09F2, the received frame's TA) and on, and its PLCP to
+# SPR 0x323..0x325 (0x09E7..0x09EB). The MPDU is those SPRs, words in order:
+# a hypothesis. For a block ack, after an A-MPDU, ucode65 writes no frame
+# control (0x09F4 goes past those of the ACK and the CTS): here a response
+# of 28 bytes has a block ack's, a hypothesis. The model appends the FCS.
+# A send copies nothing to shared memory, as corerev 42's commands with bit
+# 10 do (TxEngine40.copy())
+TXE65_TEMPLATE = 0x0100
+SPR_TXE65_PLCP, SPR_TXE65_RESP = 0x323, 0x0E0
+RESP65_BA_LEN, FC_BA = 28, 0x0094
+# Without a send command in SPR 0x093 since the last launch, SPR 0x320's
+# bit 3 sends a frame from shared memory: SPR 0x329 bytes from the word
+# address in SPR 0x232, its PLCP in SPR 0x323..0x325, the TME's words
+# counted from the MPDU. So go an RTS, from the copy of the frame's header
+# with its frame control and duration in SPR 0x0E0 and 0x0E1 (0x05EC..0x05EF,
+# 0x06F6, 0x0A47..0x0A4B: 0x800A), and the frame at SHM 0x808 with its PLCP
+# from SHM 0x1EE (0x0509). After a command the frame is the FIFO's, which
+# bit 3 says the copy holds whole (0x06A2). A reading of the ucode
+TXE65_SEND_SHM = 0x0008
+SPR_TXE65_SHM_ADDR, SPR_TXE65_SHM_LEN = 0x232, 0x329
+FC_RTS, FC_BAR = 0x00B4, 0x0084
 AMPDU_DELIM_SIG = 0x4E
 HTSIG1_BW40, HTSIG2_AGGREGATE = 0x80, 0x08
+# Before it contends again for a frame it handed over and did not send, as
+# after an RTS no CTS answered, ucode65 stops the FIFOs (0x0250..0x0266):
+# bits 13:8 of SPR 0x3E5, then waits for their bits 5:0 in SPR 0x384 to rise
+# and to fall, waits SHM 0xDBB us, releases them (SPR 0x3B5's bits 13:8) and
+# hands the frame over anew (0x1381). Here the bits stand in SPR 0x384 for
+# STOP65_US, and the FIFOs' frames not yet consumed are offered again, as
+# after a response timeout: a model, the bits from where the ucode polls
+SPR_TXE65_STOP, SPR_TXE65_STOPPED = 0x3E5, 0x384
+STOP65_US = 1
 WATCHED65 = WATCHED40 + (SPR_TXE65_FIFO, SPR_BMC65, SPR_TXE65_COPY, SPR_TXE65_RELEASE,
-                         SPR_TXE65_FIFOS)
+                         SPR_TXE65_FIFOS, SPR_TXE65_STOP)
 # The AQM's SPRs as ucode65 uses them: the block ack bitmap it writes before
 # UpdateBA (0x1300..0x1303) with two SSNs (0x12FE, 0x12FF), the bitmap it
 # reads after (0x08B7..0x08BA), the MPDUs of a hand-over in bits 5:0 of
@@ -1181,6 +1225,10 @@ class TxEngine65(TxEngine40):
         self.on_ppdu, self.on_ppdu_phy = None, None   # the PPDU going out, its PHY control word
         self.agg_mpdus = 0              # the MPDUs of the last hand-over
         self.mpdus_sent = 0             # and those of them sent
+        self.source = None              # SPR 0x093's template send, not launched yet
+        self.commanded = False          # a send command since the last launch
+        self.stop_req = 0               # the FIFOs SPR_TXE65_STOP stops
+        self.stopped_until = None       # clock at which SPR_TXE65_STOPPED falls
 
     def copy(self, fifo, start, count, addr, value):
         if fifo is not None and fifo < FIFOS and not self.fetched[fifo]:
@@ -1246,6 +1294,11 @@ class TxEngine65(TxEngine40):
         bytes up to it), the response timeout from the last one's end."""
         c = self.chip
         q = self.fifos[self.cur] if self.cur is not None and self.cur < FIFOS else []
+        commanded, self.commanded = self.commanded, False
+        if self.source is not None and c.mhz:
+            return self.launch_ppdu(*self.template_ppdu(), "template")
+        if c.m.spr.get(SPR_TXE40_SEND, 0) & TXE65_SEND_SHM and not commanded and c.mhz:
+            return self.launch_ppdu(*self.shm_ppdu(), "shared memory")
         if not (self.agg_mpdus and self.mpdus_sent < self.agg_mpdus and q and c.mhz):
             return super().launch(chunk, from_fifo)
         k = self.mpdus_sent
@@ -1272,6 +1325,60 @@ class TxEngine65(TxEngine40):
                 and not frames[0][AC_TXH_LEN + 4] & 1:
             self.ack_wait(end + done)
 
+    def template_ppdu(self):
+        """The PLCP and the PSDU, FCS appended, of SPR 0x093's template send."""
+        c = self.chip
+        spr = c.m.spr
+        plcp = b"".join(spr.get(SPR_TXE65_PLCP + i, 0).to_bytes(2, "little") for i in range(3))
+        addr = (self.source & 0x7F) << 9 | spr.get(SPR_TXE40_OFFSET, 0) & 0x1FF
+        n = spr.get(SPR_TXE40_COUNT, 0)
+        if addr:
+            mpdu = bytes(c.template.read(at & ~3) >> 8 * (at & 3) & 0xFF
+                         for at in range(addr, addr + n))
+        else:
+            mpdu = b"".join(spr.get(SPR_TXE65_RESP + i, 0).to_bytes(2, "little")
+                            for i in range((n + 1) // 2))[:n]
+            if n == RESP65_BA_LEN:
+                mpdu = struct.pack("<H", FC_BA) + mpdu[2:]
+        return plcp, mpdu + struct.pack("<I", zlib.crc32(mpdu))
+
+    def shm_ppdu(self):
+        """The PLCP and the PSDU, FCS appended, of a send from shared memory
+        (TXE65_SEND_SHM)."""
+        c = self.chip
+        spr = c.m.spr
+        plcp = b"".join(spr.get(SPR_TXE65_PLCP + i, 0).to_bytes(2, "little") for i in range(3))
+        at, n = spr.get(SPR_TXE65_SHM_ADDR, 0), spr.get(SPR_TXE65_SHM_LEN, 0)
+        words = b"".join(c.m.shm[(at + i) & (len(c.m.shm) - 1)].to_bytes(2, "little")
+                         for i in range((n + 1) // 2))
+        mpdu = self.modified(words[:n])
+        return plcp, mpdu + struct.pack("<I", zlib.crc32(mpdu))
+
+    def launch_ppdu(self, plcp, psdu, source):
+        """A frame from template RAM, SPRs or shared memory to the PHY: into
+        sent, its COND_TX_POWER and COND_TX_DONE after its air time, as an
+        aggregate's; for an RTS, a BAR or a unicast frame that is not a
+        control one, the response timeout."""
+        c = self.chip
+        self.source = None
+        self.on_ppdu_phy = c.m.spr.get(SPR_TXE0_PHY_CTL, 0)
+        start = c.clock + self.hold()
+        self.roles.append(None)
+        self.sent.append((start, "tpl", plcp + psdu, c.m.spr.get(SPR_TXE0_WM0, 0)))
+        self.log.append((c.clock, f"{source} -> PHY, {len(psdu)} bytes"))
+        air = self.air(self.plcp_len(plcp, len(psdu)))[1]
+        self.air_span = (start, start + air) if air else None
+        end = start - c.clock + air
+        _ifs, go, done = c.tx or (0, 0, 0)
+        self.missed = False
+        c.pending.append((c.steps + end + go, COND_TX_POWER))
+        c.pending.append((c.steps + end + done, COND_TX_DONE))
+        if len(psdu) >= 10:
+            fc = psdu[0] | psdu[1] << 8
+            control = fc & 0x000C == 0x0004
+            if fc & 0x00FC in (FC_RTS, FC_BAR) or not control and not psdu[4] & 1:
+                self.ack_wait(end + done)
+
     def agg_limits(self):
         spr = self.chip.m.spr
         params = spr.get(self.AQM.aggparams, 0)
@@ -1290,16 +1397,59 @@ class TxEngine65(TxEngine40):
         super().aqm_update(fifo, consume)
 
     def due(self, sel):
+        spr = self.chip.m.spr
         if sel == COND_TX_DONE:
-            spr = self.chip.m.spr
             spr[SPR_TXE65_DONE] = spr.get(SPR_TXE65_DONE, 0) | 1 << (spr.get(0x305, 0) & 3)
+        elif sel == COND_TX_NOW:
+            # the contention won ends it, unlike ucode30_mimo's (vchip's tx_rearm()):
+            # ucode65 sets a frame up for its COND_TX_NOW only when it starts the
+            # contention, with TXE0_CTL bit 0 clear (0x0094), and leaves the bit set
+            # after a frame that wants no response
+            spr[SPR_TXE0_CTL] = spr.get(SPR_TXE0_CTL, 0) & ~1
         return super().due(sel)
+
+    def txop_end(self):
+        """The clock at which the TXOP's limit runs out, None without one
+        or once it has."""
+        c = self.chip
+        spr = c.m.spr
+        limit = spr.get(SPR_TXOP65, 0)
+        if not limit or not c.mhz:
+            return None
+        gone = (c.tsf() - spr.get(SPR_TXOP65_START, 0)) & 0xFFFF
+        return c.clock + (limit - gone) * c.mhz if gone < limit else None
 
     def held(self):
         held = super().held()
-        if self.chip.m.spr.get(SPR_TXOP65, 0):
+        if self.txop_end() is not None:
             held = held | {COND_TXOP65}
         return held
+
+    def next_clock(self):
+        due = [t for t in (super().next_clock(), self.txop_end(), self.stopped_until)
+               if t is not None]
+        return min(due) if due else None
+
+    def tick(self):
+        super().tick()
+        c = self.chip
+        if self.stopped_until is not None and c.clock >= self.stopped_until:
+            self.stopped_until = None
+            c.m.spr[SPR_TXE65_STOPPED] = c.m.spr.get(SPR_TXE65_STOPPED, 0) & ~0x3F
+
+    def stop(self, fifos):
+        """SPR_TXE65_STOP's bits 13:8 rising: the FIFOs stop, their frames
+        handed over and not consumed to be handed over again."""
+        c = self.chip
+        c.m.spr[SPR_TXE65_STOPPED] = c.m.spr.get(SPR_TXE65_STOPPED, 0) | fifos
+        self.stopped_until = c.clock + c.rxe._clock(STOP65_US)
+        for fifo in range(min(6, FIFOS)):
+            if fifos >> fifo & 1:
+                self.fetched[fifo] = 0
+                self.marked[fifo] = set()
+                if fifo == self.cur:
+                    self.agg_mpdus = self.mpdus_sent = 0
+        self.log.append((c.clock, f"FIFOs {fifos:#04x} stopped"))
 
     def service(self, n, value):
         spr = self.chip.m.spr
@@ -1324,8 +1474,19 @@ class TxEngine65(TxEngine40):
         if n == SPR_TXE65_RELEASE:
             spr[SPR_TXE65_RELEASE] = 0
             return
+        if n == SPR_TXE65_STOP:
+            fifos = value >> 8 & 0x3F
+            if fifos & ~self.stop_req:
+                self.stop(fifos & ~self.stop_req)
+            self.stop_req = fifos
+            return
         if n == SPR_TXE65_FIFOS:
             spr[SPR_TXE65_FIFOS_ACK] = value
+            return
+        if n == SPR_TXE40_CMD and value & TXE40_GO and value & TXE40_SENDING:
+            self.source = value if value & TXE65_TEMPLATE else None
+            self.commanded = True
+            spr[SPR_TXE40_CMD] = value & ~TXE40_GO
             return
         if n == SPR_TXE40_CMD and value & TXE40_GO and value & TXE65_AFTER_TXH:
             spr[SPR_TXE40_OFFSET] = AC_TXH_LEN - TOE_LEN + \
