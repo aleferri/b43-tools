@@ -86,16 +86,19 @@ of either wait. A hypothesis for what raises them, `launch_member()`:
     (byte 51, brcmsmac's AMPDU_FBR_NULL_DELIM of RTSPLCPFallback), at the
     rate of the first member's HT-SIG; COND_TX_POWER as its MPDU starts to
     stream, the engine having taken it (A);
-  - COND_TX_POWER again once the next member is the FIFO's head (FIFO_CMD's
-    TXDONE took this one off), the engine ready to take it (B);
-  - the next member must be handed over by `ampdu_slack_us` after the tail's
-    end: otherwise the PHY has run out of data, a TX underflow ends the
-    PPDU, and no COND_TX_POWER or COND_TX_DONE comes. With B at the tail's
-    end instead the model's ucode30_mimo hands the next member over 4.5 us
-    after it (L195..L258), which no PPDU could wait out;
+  - the engine fetches the next member once it is the FIFO's head (FIFO_CMD's
+    TXDONE took this one off), and COND_TX_POWER comes again then (B); the
+    member streams from the tail's end, whenever the ucode hands it over;
+  - a fetch that starts later than `ampdu_lead_us` before the tail's end
+    leaves the PHY without data: a TX underflow ends the PPDU, and no
+    COND_TX_POWER or COND_TX_DONE comes, B included, so the ucode stays at
+    0x0594 (the PC of the RT-AC56U's PSM watchdogs at HT40+);
   - a member launched with bit 3 clear ends the PPDU, COND_TX_POWER and
     COND_TX_DONE after it as after a frame alone, and the Block Ack is
     awaited.
+With B at the tail's end instead the model's ucode30_mimo hands the next
+member over 4.5 us after it (L195..L258), which no PPDU could wait out; with
+a deadline on the hand-over rather than on the fetch it stops at 0x054C.
 `roles` holds, for each entry of sent, ("more", end) for a member others
 follow, ("last", end) for the one that ends an A-MPDU, end the clock its MPDU
 ends on the air, None for a frame alone.
@@ -251,11 +254,11 @@ class AmpduTx:
     bits_per_clock: float       # the PPDU's rate, from the first member's HT-SIG
     air_from: int               # clock its preamble starts
     data_start: int = 0         # clock the member last handed over starts its MPDU
+    a_at: int = 0               # clock its COND_TX_POWER (A) comes
     data_end: int = 0           # and ends it
     tail_end: int = 0           # and its padding and null delimiters
-    deadline: int = 0           # the clock by which the next member must come
-    popped: bool = False        # the member is off the FIFO, the next at its head
-    handed: bool = False        # COND_TX_POWER (B) raised for the next member
+    deadline: int = 0           # the clock by which the next member's fetch must start
+    popped: bool = False        # the member is off the FIFO, the next fetched
 
 
 @dataclass
@@ -353,13 +356,15 @@ class TxEngine:
         self.air_span = None        # (from, to) clock the frame launched last is on the air
         self.roles = []             # for each entry of sent: None, ("more" or "last", end) for A-MPDU members
         self.ampdu = None           # the A-MPDU going out: AmpduTx
-        self.ampdu_slack_us = 0.0   # a hypothesis: how long the PHY waits for the next member
+        self.ampdu_lead_us = 0.0    # a hypothesis: how long before a tail's end the next fetch must start
         self.missed = False         # the frame launched last had no response in time
 
     # ---- the host side ----
     def tx_frame(self, fifo, data):
         self.fifos[fifo].append(bytes(data))
         self.publish()
+        if not self.chip.launched:
+            self.chip.tx_rearm()
         self.chip.napping = False
         self.log.append((self.chip.clock, f"queued {len(data)} bytes in FIFO {fifo}"))
 
@@ -503,7 +508,7 @@ class TxEngine:
             if value & FIFO_CMD_TXDONE and self.fifos[fifo]:
                 self.fifos[fifo].pop(0)
                 if self.ampdu is not None:
-                    self.ampdu.popped = True
+                    self.ampdu_fetch()
                 if self.cur == fifo:
                     self.pos = 0
                 self.publish()
@@ -569,17 +574,15 @@ class TxEngine:
                                      air_from=start)
             data_start = start + pre
         else:
-            data_start = max(c.clock, a.tail_end)
-            self.log.append((c.clock, f"A-MPDU: member handed over {(c.clock - a.tail_end) / c.mhz:+.2f} us "
-                             f"from the tail's end, {(a.tail_end - a.data_start) / c.mhz:.2f} us "
-                             f"after the one before started"))
+            data_start = a.tail_end
         mpdu = len(chunk) - PLCP_LEN + FCS_LEN
         tail = (-mpdu % 4 + AMPDU_DELIM * ndelim) if more else 0
         a.data_start = data_start
+        a.a_at = max(c.clock, data_start)
         a.data_end = data_start + int((AMPDU_DELIM + mpdu) * 8 / a.bits_per_clock)
         a.tail_end = a.data_end + int(tail * 8 / a.bits_per_clock)
-        a.popped = a.handed = False
-        a.deadline = a.tail_end + int(self.ampdu_slack_us * c.mhz)
+        a.popped = False
+        a.deadline = a.tail_end - int(self.ampdu_lead_us * c.mhz)
         self.streams.append((data_start, data_start, fifo, chunk, ("more" if more else "last", a.data_end)))
         self.streams.sort(key=lambda s: s[0])
         self.streaming = (data_start, a.data_end)
@@ -587,7 +590,7 @@ class TxEngine:
         self.missed = False
         _ifs, start_delay, done_delay = c.tx or (0, 0, 0)
         if more:
-            c.pending.append((c.steps + data_start - c.clock, COND_TX_POWER))
+            c.pending.append((c.steps + max(0, data_start - c.clock), COND_TX_POWER))
             return
         c.pending.append((c.steps + a.data_end - c.clock + start_delay, COND_TX_POWER))
         c.pending.append((c.steps + a.data_end - c.clock + done_delay, COND_TX_DONE))
@@ -595,18 +598,23 @@ class TxEngine:
         self.ampdu = None
 
     def ampdu_tick(self):
-        """COND_TX_POWER (B) once the next member is the FIFO's head; a TX
-        underflow if it has not been handed over by the deadline."""
+        """A TX underflow if the next member's fetch has not started by the
+        deadline."""
         a, c = self.ampdu, self.chip
-        if a is None:
-            return
-        if a.popped and not a.handed:
-            a.handed = True
-            c.pending.append((c.steps, COND_TX_POWER))
-        if c.clock >= a.deadline:
-            self.log.append((c.clock, f"A-MPDU: no member {(c.clock - a.tail_end) / c.mhz:.2f} us "
-                             f"after the tail, {'next queued' if a.popped else 'none queued'}"))
+        if a is not None and not a.popped and c.clock >= a.deadline:
+            self.log.append((c.clock, f"A-MPDU: no member fetched "
+                             f"{(c.clock - a.data_start) / c.mhz:.2f} us after the last started"))
             self.fault(TXERR_UNDERFLOW)
+
+    def ampdu_fetch(self):
+        """The member off the FIFO, the next at its head: fetched, COND_TX_POWER
+        (B)."""
+        a, c = self.ampdu, self.chip
+        a.popped = True
+        c.pending.append((c.steps, COND_TX_POWER))
+        self.log.append((c.clock, f"A-MPDU: next member fetched {(a.deadline - c.clock) / c.mhz:.2f} us "
+                         f"before the deadline, {(c.clock - a.data_start) / c.mhz:.2f} us after "
+                         f"the last started, {(c.clock - a.a_at) / c.mhz:.2f} us after its A"))
 
     def on_air(self, fifo, chunk):
         """chunk handed to the PHY now: into sent, with the clock it goes on

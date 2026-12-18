@@ -907,9 +907,10 @@ class Chip:
         return (self.sifs_us() + (2 + backoff) * slot) * self.mhz
 
     def tx_rearm(self):
-        """The end of the chip's own frame with TXE0_CTL bit 0 still set and a
-        frame queued: the IFS count starts again and COND_TX_NOW follows it,
-        DIFS and the backoff in SPR_IFS_BKOFFDELAY on.
+        """The end of the chip's own frame, or a frame queued while none is
+        going out, with TXE0_CTL bit 0 set and a frame queued: the IFS count
+        starts again and COND_TX_NOW follows it, DIFS and the backoff in
+        SPR_IFS_BKOFFDELAY on.
         784.2's ucode30_mimo clears the bit only when a frame's PLCP comes
         (0x0092, 0x0783); after a frame that wants no response it keeps it
         and naps until COND_TX_NOW with the next frame queued. A hypothesis

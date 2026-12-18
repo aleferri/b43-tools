@@ -191,8 +191,8 @@ def make_board(args, fallback):
             c, rel = b.core(addr)
             return c.mmio_read(rel, 32) if c is not None and c is not chip else 0
         chip.bp_read = bp_read
-    if args.ampdu_slack is not None:
-        chip.txe.ampdu_slack_us = args.ampdu_slack
+    if args.ampdu_lead is not None:
+        chip.txe.ampdu_lead_us = args.ampdu_lead
     if args.station is not None:
         station.Station(chip, args.station_ap, args.station_me, args.station_ssid.encode(),
                         args.station, b.event, mcs=args.station_mcs, bw40=args.station_bw == 40,
@@ -263,9 +263,10 @@ def add_options(ap):
     ap.add_argument("--station-density", type=int, choices=range(8), default=5,
                     help="the minimum MPDU start spacing the station asks for, 802.11's "
                     "code (0 none, 5 4 us, 6 8 us; default 5)")
-    ap.add_argument("--ampdu-slack", type=float, metavar="US",
-                    help="how long the PHY waits for the next member of the chip's A-MPDU "
-                    "after the last one's tail, before corerev 40 (txe.py, a hypothesis; default 0)")
+    ap.add_argument("--ampdu-lead", type=float, metavar="US",
+                    help="how long before a member's tail ends the next member's fetch must "
+                    "start, in the chip's A-MPDUs before corerev 40 (txe.py, a hypothesis; "
+                    "default 0); negative: never an underflow")
     ap.add_argument("--station-tcp", metavar="ME,AP,PORT", type=tcp_endpoints,
                     help="the upload is a TCP flow from address ME to a sink on AP:PORT "
                     "(station.py, ipflow.py)")
