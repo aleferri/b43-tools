@@ -202,14 +202,71 @@ block ack after the response timeout consumes them and writes one TX
 status: frame ID 0x0001, SSN 100, 16 MPDUs sent at the first rate, none
 acknowledged. Each MPDU's TX_DONE comes at its end on the air (the PPDU of
 24128 bytes at MCS 7 lasts 2.97 ms), the response timeout after the last.
-A block ack SIFS after it the ucode receives: its PLCP at 0x02, BRC bit 6
-while it is on the air, SPR 0x02B its length once its header is in, 0x31
-for a frame to the chip (an AMT SELF row). It takes the frame (0x0CB4) and
-classifies it by r19 and r42, which only the header's read at 0x0B40 sets
-(L450, from SPR 0x241 after SPR 0x240 bit 0), a path this one does not
-run: with them stale it drops the block ack (0x0D7D). In what order the
-hardware gives the PHY's RX status (SPR 0x00D bit 14), the header's copy
-(SPR 0x240) and the length in SPR 0x02B is not known.
+Its receive conditions are not corerev 42's (COND_MAP64): a PLCP raises
+0x07, whose handler (0x0AA0) reads the RSSI and sets the reception up, the
+frame's end 0x02, a good FCS 0x31 (else rxbadfcs counts it); 0x06 and 0x0F
+go to its error handler (0x0E93), which drops the frame. The RXE looks the
+addresses up itself (0x0B34 writes no command, 0x0B49 waits for SPR 0x271),
+the RA's AMT row in bits 7:0 of SPR 0x274, the TA's in 15:8, addr1 and
+addr2 in SPR 0x247..0x252, and SPR 0x02B reads 0x8000 at a single frame's
+end. The push (0x104E) takes 0x12 words from SHM 0x7EE, waiting for SPR
+0x008 to reach 0; the header's first word is SPR 0x2A3 or 0x2A4, the PHY's
+status words follow from byte 4 (rxe.rssi_status() fills their RSSI from a
+frame's power on the air), and SPR 0x290 bit 0 does not gate the DMA.
+rxframe.py on ucode65: a unicast data or management frame to the chip is
+pushed and acknowledged, a broadcast one pushed and not, one to another
+station or with a bad FCS dropped and counted; an HT A-MPDU of three MPDUs
+is pushed member by member and answered with a compressed block ack of
+SSN 1 and bitmap 0x7, from the RXE's record (rxe.BlockAckRecord, SPRs
+0x265..0x267).
+
+Responses and beacons go to the PHY from SPR 0x320 = 0x8000 after a send
+command in SPR 0x093 (bit 10, with bit 8 from template RAM): a beacon from
+its template, past its 12 bytes, its PLCP in SPR 0x323..0x325; an ACK, CTS
+or block ack from SPR 0x0E0 on (TxEngine65.launch_ppdu()). Without a send
+command, SPR 0x320's bit 3 sends from shared memory (TXE65_SEND_SHM): an
+RTS, from the copy of the frame's header, before a frame whose rate block
+asks for one. A frame handed over and not sent, as after an RTS no CTS
+answered, the ucode takes back by stopping the FIFOs (SPR 0x3E5, SPR 0x384,
+TxEngine65.stop()) before it contends again: unmodelled, it polled SPR 0x384
+forever and the host's next suspend failed. ucode65 leaves TXE0_CTL bit 0
+set after a frame that wants no response, as ucode30_mimo, but sets the
+next frame up only when it starts a contention, with the bit clear
+(0x0094): here a COND_TX_NOW clears it (TxEngine65.due()). With the bit
+kept, a broadcast held the frames behind it until the next beacon, and
+vchip's tx_rearm() had the ucode launch again a frame it had not handed
+over. A TXOP holds condition 0x15
+only for its limit (SPR 0x115 us from SPR 0x112's TSF): without that end the
+ucode never contends for a queued frame again.
+
+ucode65 takes some 110 instructions from a PLCP to setting the RX mark: at
+boardd.py's 8 per microsecond an HT frame of 50 us ends before it and is
+dropped (the board askey-rtv1907-pcie runs it at 80). It naps before it
+tests a frame's end (0x0C33), which a short one has reached by then: vchip
+does not nap while a frame whose end has come is held, else an RTS's CTS
+left a nap's 100 us later. An HT PPDU with the aggregation bit and one MPDU
+is an A-MPDU's (RxFrame.eof False): its bytes count as a member's. A
+frame's end is a level for ucode65 (Core.rx_end_level): when it drops what
+it receives to send a response, an end left raised had its main loop wait
+for good for a frame no longer there.
+
+b67 on the virtual chip (boardd.py --dump after-dhd.txt --chip 43664 --d11
+0x18001000 --corerev 65 --d11-efw full.txt.gz, the D11's DMA dma65.py: the
+queues behind INDQSEL, the AQM descriptors that name the transmit ones, the
+receive FIFOs with a 48-byte header, management frames to FIFO 2), in
+pmap's x86 guest (build-guest-b43.sh with b67's firmware): the up on 36/20,
+hostapd's AP with beacons every 102.4 ms, and with boardd.py --station a
+station's open system authentication, association, ADDBA and 20 A-MPDUs of
+8 MPDUs at MCS 7 received, each answered with a block ack, 164 frames to
+mac80211, no restart. Two such guests on Revèrbd's air (its
+examples/b67-ap-sta.lua, the board askey-rtv1907-pcie): the station
+associates with the AP, both set up block ack agreements, RTS/CTS and
+A-MPDUs go both ways, the AP's 5 pings are answered and 5 of the
+station's 10 (the first wait for ARP), no restart; the oracle finds nothing
+malformed, late or mistimed (an earlier run had two block acks 1.4 and
+3.1 us past SIFS, not looked into). Its only findings are retransmissions
+without the Retry bit: the TME's words (the Retry bit among them) are not
+applied to the MPDUs of a FIFO's frame.
 
 In the dongle (`dongled.py --efw ... --psm 65`, efwpsm.py) the firmware
 uploads the ucode, which runs: the firmware reads its revision, its MAC
@@ -293,10 +350,11 @@ Hardware read from the ucode
 Not modelled, or not known
 --------------------------
 
-- Of corerev 65: the TX and RX paths (AQM, the receive FIFOs, the RX
-  header the ucode writes), INFRA's and AP's conditions, opcodes 0x070,
-  0x071, 0x082, 0x0B0 and 0x0B1, how the bus instructions encode their
-  command.
+- Of corerev 65: the RXE's errors (SPR 0x024, conditions 0x06 and 0x0F)
+  and the carrier (0x03), the classification of frames to the receive
+  FIFOs, the header's last 12 bytes, a block ack's frame control, VHT
+  frames on the air, opcodes 0x070, 0x071, 0x082, 0x0B0 and 0x0B1, how the
+  bus instructions encode their command.
 
 - The radio's registers read as written, else 0.
 - PHY tables have no width: an entry is the low data register with the high
