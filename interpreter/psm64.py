@@ -31,6 +31,14 @@ HIGH CONFIDENCE (from where the blobs use them):
     it copies a TX header to, less 0x18 (0x01AB, 0x01B9), then reads the
     header's chanspec as [0x1B,off0] (0x0389) and compares it with the
     channel's; SPR 0x060..0x062 it tests as flags (0x0001..0x0003).
+  - [imm,offN] is imm's bits 5:0 from the offset register 2N + bit 6,
+    SPR 0x350..0x35D: the ucode loads pointers into all of them, and SPR
+    0x358 and 0x35D it never reads but through such operands. With it the
+    TX header's current rate block, SPR 0x351 at 0x02CC..0x02D4, is the one
+    [0x40..0x49,off0] read (0x01E2, 0x03A5: its PHY control word); the MPDU
+    header, SPR 0x354 at 0x01D6, is [k,off2], whose frame control bit 10
+    (More Fragments) keeps a frame's slot at its end (0x0904); SPR 0x35C,
+    never written, is low off6, never used.
 
 Inference: 0x002 (twice in ucode65, operands r0, r0, 0) is a nap, as
 arch15's 0x001: one starts the main loop (0x003B), where a wake-up from the
@@ -61,6 +69,17 @@ NAP64 = 0x002
 BUS_WRITE = 0x20
 
 
+OFFSET_HIGH = 0x40
+
+
+def offset_operand(op):
+    """[imm,offN]: imm's bits 5:0 from the offset register 2N + bit 6."""
+    if op is None or op.kind != "imem":
+        return op
+    return psmlib.Operand("imem", None, offset=op.offset & ~OFFSET_HIGH,
+                          idxreg=2 * op.idxreg + bool(op.offset & OFFSET_HIGH))
+
+
 def decode_instr(word: int, logical_addr: int):
     opcode = (word >> OPCODE_SHIFT) & OPCODE_MASK
     if opcode in OPCODES:
@@ -68,6 +87,8 @@ def decode_instr(word: int, logical_addr: int):
     if opcode == NAP64:
         return psmlib.Instr(logical_addr, opcode, None, None, None, "nap", {})
     ins = psm15.decode_instr(word, logical_addr)
+    ins = dataclasses.replace(ins, op0=offset_operand(ins.op0), op1=offset_operand(ins.op1),
+                              op2=offset_operand(ins.op2))
     if opcode in BUS_OPCODES:
         ins = dataclasses.replace(ins, mnem="bus")
     return ins
