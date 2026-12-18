@@ -32,8 +32,11 @@ after the 4-byte offload header) in the high half of word 0, bit 0 valid,
 bit 1, one MPDU in bits 14:8, bit 15 when the TX header asks for an ACK
 (MAC control low bit 7), which comes; word 1 a sequence of the statuses,
 word 2 one attempt at the first rate, word 4 1 and word 7 the TSF's low half
-over 6, as the captures' have them. The core's interrupt line is up while GEN_IRQ_REASON
-passes the mask the firmware last wrote at 0x12C.
+over 6, as the captures' have them. With txe, the TX engine of a chip
+running the ucode (efwpsm.py), a frame of a queue the engine has goes to it
+instead, and the statuses are those its ucode writes. The core's interrupt
+line is up while GEN_IRQ_REASON passes the mask the firmware last wrote at
+0x12C.
 """
 
 import collections
@@ -56,8 +59,8 @@ DEADBEEF = 0xDEADBEEF
 
 
 class D11Dma65:
-    def __init__(self, inner, mem, log=None):
-        self.inner, self.mem, self.log = inner, mem, log
+    def __init__(self, inner, mem, log=None, txe=None):
+        self.inner, self.mem, self.log, self.txe = inner, mem, log, txe
         self.sel = 0
         self.tx = [m2m.Ring(mem, q, False) for q in range(QUEUES)]
         self.aqm = [m2m.Ring(mem, q, False) for q in range(QUEUES)]
@@ -89,7 +92,7 @@ class D11Dma65:
 
     def reason(self):
         bits = DMAINT if any(s & m for s, m in zip(self.intstatus, self.intmask)) else 0
-        return bits | (TXS if self.txs else 0)
+        return bits | (TXS if self.txs or (self.txe and self.txe.txs) else 0)
 
     def line(self):
         inner = getattr(self.inner, "line", None)
@@ -139,7 +142,7 @@ class D11Dma65:
         """A status is read 0x170 to 0x17C twice: the word at 0x170 of its
         first package takes it off when its second is read through."""
         if not self.txs:
-            return 0
+            return self.txe.txs.read(off) if self.txe else 0
         words = self.txs[0]
         k = (off - TXSTATUS) // 4 + 4 * self.txs_word
         val = words[k] if k < len(words) else 0
@@ -164,7 +167,10 @@ class D11Dma65:
     def take(self, ring, kind):
         for descs in ring.frames():
             self.sent.append((kind, ring.fifo, descs))
-            if kind == "tx":
+            if kind == "tx" and self.txe and ring.fifo < len(self.txe.fifos):
+                self.txe.tx_frame(ring.fifo, b"".join(
+                    self.mem.read(hi, lo, c2 & dma.CTRL2_BC_MASK) for _i, _c1, c2, lo, hi in descs))
+            elif kind == "tx":
                 self.tx_status(descs)
             if not self.log:
                 continue

@@ -269,7 +269,8 @@ def main():
         else:
             b.cores[d11_base] = efw.Core(args.efw)
         if args.host:
-            d11core = d11dma65.D11Dma65(b.cores[d11_base], mem, dmalog)
+            d11core = d11dma65.D11Dma65(b.cores[d11_base], mem, dmalog,
+                                        b.cores[d11_base].chip.txe if args.psm else None)
             b.cores[d11_base] = d11core
     cc = b.cores[0x18000000]
     console = Console(cc, args.console)

@@ -200,6 +200,15 @@ uploads the ucode, which runs: the firmware reads its revision, its MAC
 suspends and resumes, `WLC_UP` ends and a scan posts its probe requests.
 The PHY's and the radio's reads come from efw-full where the capture shows
 the hardware's values: past it the PHY's RX IQ estimate stays in progress.
+With `--host` the frames of the TX rings go to the chip's TX engine and the
+firmware reads the statuses the ucode writes: of a scan's two probe
+requests the first goes out (status 0x0003), the second the ucode drops
+before the hand-over with reason 3 (status 0x0033), as bit 3 of the TX
+slot's word 1, set at the first one's hand-over (0x097B), is still set
+(0x0388). The first one's end does not clear it (0x0905 rather than 0x0907)
+since [0x00,off2] has bit 10: SPR 0x352 is never written, off2 reads SHM 0,
+the ucode's revision 0x0468. What SPR 0x352 holds on the hardware is not
+known. Then the PSMx's suspend fails, the PSMx not modelled.
 
 Hardware read from the ucode
 ----------------------------
