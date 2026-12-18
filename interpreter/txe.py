@@ -719,23 +719,28 @@ class TxEngine40(TxEngine):
         if n != SPR_TXE40_CMD or not value & TXE40_GO:
             return
         self.frame_read = bool(value & TXE40_SENDING)
-        q = self.fifos[self.cur] if self.cur is not None and self.cur < FIFOS else []
+        self.copy(self.cur, spr.get(SPR_TXE40_OFFSET, 0) if value & TXE40_FROM_OFFSET else 0,
+                  spr.get(SPR_TXE40_COUNT, 0), spr.get(SPR_TXE40_SHM, 0), value)
+
+    def copy(self, fifo, start, count, addr, value):
+        """count bytes of FIFO's frame from start to SHM byte address addr,
+        for the command value: of the frame fetched next, or with
+        TXE40_SENDING of the one being sent."""
+        c = self.chip
+        q = self.fifos[fifo] if fifo is not None and fifo < FIFOS else []
         if not q:
             return
-        start = spr.get(SPR_TXE40_OFFSET, 0) if value & TXE40_FROM_OFFSET else 0
-        count = spr.get(SPR_TXE40_COUNT, 0)
-        k = self.fetched[self.cur] - 1 if value & TXE40_SENDING else self.fetched[self.cur]
+        k = self.fetched[fifo] - 1 if value & TXE40_SENDING else self.fetched[fifo]
         # the offload header is not in what the ucode copies: it reads the
         # chanspec 6 bytes in (0x02B3)
         frame = q[max(0, min(k, len(q) - 1))][TOE_LEN:]
         chunk = frame[start:start + count]
         shm = c.m.shm
-        addr = spr.get(SPR_TXE40_SHM, 0)
         for i in range(0, len(chunk), 2):
             w = chunk[i] | (chunk[i + 1] << 8 if i + 1 < len(chunk) else 0)
             shm[((addr + i) >> 1) & (len(shm) - 1)] = w
         self.busy_until = c.clock + c.rxe._clock(1 + len(chunk) / COPY_BYTES_PER_US)
-        self.log.append((c.clock, f"FIFO {self.cur} [{start}:+{count}] -> SHM {addr:#06x}, "
+        self.log.append((c.clock, f"FIFO {fifo} [{start}:+{count}] -> SHM {addr:#06x}, "
                                   f"command {value:#06x}"))
 
     def bmc(self, value, fifo=None):
@@ -898,7 +903,21 @@ SPR_BMC65 = 0x3B4               # BMCCmd's place: bits 3:0 hand over (0x1381), 7
 BMC65_AGGREGATE, BMC65_UPDATE_BA, BMC65_CONSUME, BMC65_OTHER = 0x000F, 0x0080, 0x0100, 0x0C60
 # BMC65_OTHER: bits 6:5 (0x106A, after a frame is done) and 11:10 (0x020D,
 # 0x0F4F), polled until clear like the rest; what they do is not known
-WATCHED65 = WATCHED40 + (SPR_TXE65_FIFO, SPR_BMC65)
+# With SPR 0x200 set, as the firmware leaves it (efw-full): the TX header
+# and the MPDU's first bytes in one copy (0x01B0..0x01B6), the FIFO in bits
+# 12:8 of SPR 0x3EC, bit 15 polled until clear, the bytes in SPR 0x3EE, the
+# shared memory's byte address in 0x3EF; at a frame done (0x0811..0x0815)
+# a bit of SPR 0x3B5 written, polled until clear. With SHM 0x30 bit 13 as
+# well, a FIFO's bit written to SPR 0x3B6 after the hand-over (0x13D8, and
+# 0x060F..0x0612), SPR 0x214 waited non-zero after it (0x13D9) and read
+# nowhere else: the model answers with the bits written. What either does
+# is not known.
+SPR_TXE65_COPY, SPR_TXE65_COPY_LEN, SPR_TXE65_COPY_SHM = 0x3EC, 0x3EE, 0x3EF
+SPR_TXE65_RELEASE = 0x3B5
+SPR_TXE65_FIFOS, SPR_TXE65_FIFOS_ACK = 0x3B6, 0x214
+TXE65_COPY_GO = 0x8000
+WATCHED65 = WATCHED40 + (SPR_TXE65_FIFO, SPR_BMC65, SPR_TXE65_COPY, SPR_TXE65_RELEASE,
+                         SPR_TXE65_FIFOS)
 # The AQM's SPRs as ucode65 uses them: the block ack bitmap it writes before
 # UpdateBA (0x1300..0x1303) with two SSNs (0x12FE, 0x12FF), the bitmap it
 # reads after (0x08B7..0x08BA), the MPDUs of a hand-over in 5:0 (0x0977); the
@@ -919,8 +938,9 @@ class TxEngine65(TxEngine40):
     124 bytes) and the MPDU's first bytes (0x01C8). BMCCmd is SPR 0x3B4
     (SPR_BMC65), the AQM's SPRs AQM65's. At COND_TX_DONE the bit of the
     slot in SPR 0x305 (0 for a frame alone, 0x0816) goes up in SPR 0x08E,
-    which the ucode reads for the frames done (0x0809). A model, from where
-    the ucode reads and writes them, like TxEngine40's."""
+    which the ucode reads for the frames done (0x0809). With SPR 0x200 set
+    the copy is SPR_TXE65_COPY's. A model, from where the ucode reads and
+    writes them, like TxEngine40's."""
 
     WATCHED = WATCHED65
     AQM = AQM65
@@ -951,6 +971,18 @@ class TxEngine65(TxEngine40):
                 self.bmc(cmd, self.cur)
             spr[SPR_BMC65] = value & ~(BMC65_AGGREGATE | BMC65_UPDATE_BA | BMC65_CONSUME |
                                        BMC65_OTHER)
+            return
+        if n == SPR_TXE65_COPY:
+            if value & TXE65_COPY_GO:
+                self.copy(value >> 8 & 0x1F, 0, spr.get(SPR_TXE65_COPY_LEN, 0),
+                          spr.get(SPR_TXE65_COPY_SHM, 0), value)
+                spr[SPR_TXE65_COPY] = value & ~TXE65_COPY_GO
+            return
+        if n == SPR_TXE65_RELEASE:
+            spr[SPR_TXE65_RELEASE] = 0
+            return
+        if n == SPR_TXE65_FIFOS:
+            spr[SPR_TXE65_FIFOS_ACK] = value
             return
         if n == SPR_TXE40_CMD and value & TXE40_GO and value & TXE65_AFTER_TXH:
             spr[SPR_TXE40_OFFSET] = AC_TXH_LEN - TOE_LEN + \
