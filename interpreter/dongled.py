@@ -60,6 +60,7 @@ import boardd
 import bpdump
 import d11dma65
 import efw
+import efwpsm
 import m2m
 import msgbufhost
 
@@ -233,6 +234,9 @@ def main():
     ap.add_argument("--patch-bytes", type=int,
                     help="the bytes a ROM patch covers (default the chip's)")
     ap.add_argument("--efw", help="the firmware's accesses to its D11 core (efw.py)")
+    ap.add_argument("--psm", type=int, metavar="COREREV",
+                    help="with --efw: the D11 core runs the microcode the firmware uploads, "
+                    "on the virtual chip of that core revision (efwpsm.py)")
     ap.add_argument("--ring", help="the host's doorbells (Pcie2Device)")
     ap.add_argument("--host", help="a msgbuf host (msgbufhost.py) taking the commands of "
                     "this file; the PCIe2 core's DMA channels (m2m.py) and the D11 "
@@ -258,7 +262,12 @@ def main():
     d11core = None
     dmalog = open(args.d11_log, "w") if args.d11_log else None
     if args.efw:
-        b.cores[d11_base] = efw.Core(args.efw)
+        if args.psm:
+            b.cores[d11_base] = efwpsm.Core(args.efw, args.psm, event=b.event,
+                                            psm_mhz=args.psm_mhz)
+            b.cores[backplane.wrapper(args.chip, d11_base)].on_reset = b.cores[d11_base].reset
+        else:
+            b.cores[d11_base] = efw.Core(args.efw)
         if args.host:
             d11core = d11dma65.D11Dma65(b.cores[d11_base], mem, dmalog)
             b.cores[d11_base] = d11core

@@ -92,7 +92,12 @@ class D11Dma65:
         return bits | (TXS if self.txs else 0)
 
     def line(self):
-        return bool(self.reason() & self.irqmask)
+        inner = getattr(self.inner, "line", None)
+        return bool(self.reason() & self.irqmask) or bool(inner and inner())
+
+    def advance(self, us):
+        if hasattr(self.inner, "advance"):
+            self.inner.advance(us)
 
     def mmio_read(self, off, bits):
         if off == INDQSEL:

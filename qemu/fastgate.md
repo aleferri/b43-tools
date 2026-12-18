@@ -209,6 +209,10 @@ a probe response put in FIFO 2 comes back in `ioctl 51`'s scan results.
 The D11's reads still come from efw-full in its order: past the scan the
 firmware's own state and the replay part, and the longer a run the less it
 follows (the PHY's calibrations time out, a join stops after its probes).
+With `--psm 65` the D11 core runs the ucode the firmware uploads instead
+(`interpreter/efwpsm.py`, STATUS.md's "Core revision 65"), the replay left
+to the PHY, the radio and the registers the virtual chip has no meaning
+for.
 
 ## Not there
 
