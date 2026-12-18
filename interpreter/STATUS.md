@@ -200,7 +200,11 @@ the limits from the cache info (48 MPDUs, a window of 64, 43940 bytes from
 5408 us at 65 Mbit/s), hands the 16 over at once, starts each, and with no
 block ack after the response timeout consumes them and writes one TX
 status: frame ID 0x0001, SSN 100, 16 MPDUs sent at the first rate, none
-acknowledged.
+acknowledged. Each MPDU's TX_DONE comes at its end on the air (the PPDU of
+24128 bytes at MCS 7 lasts 2.97 ms), the response timeout after the last.
+A block ack SIFS after it the ucode receives (its PLCP at 0x02, BRC bit 6
+while it is on the air), then reads the RXE's status in SPR 0x024 (0x0E93)
+and drops it: its receive path is not modelled.
 
 In the dongle (`dongled.py --efw ... --psm 65`, efwpsm.py) the firmware
 uploads the ucode, which runs: the firmware reads its revision, its MAC

@@ -100,6 +100,8 @@ That COPY rewinds the read position and the copy timing are modelling
 choices.
 """
 
+import struct
+import zlib
 from dataclasses import dataclass
 
 SPR_TX_STATUS0, SPR_TXE0_STATUS = 0x08C, 0x087
@@ -945,7 +947,8 @@ SPR_TXE65_FIFOS, SPR_TXE65_FIFOS_ACK = 0x3B6, 0x214
 SPR_AQM65_MAXLEN = 0x3BE
 AQM65_WINDOW = 0x3F00
 TXE65_COPY_GO = 0x8000
-TXE65_SEND_MPDU = 0x8000        # SPR 0x320, each MPDU of a frame (0x06A8)
+SPR_TXE65_RATE = 0x351          # the TX header's rate block being sent (0x02CC..0x02D4)
+AMPDU_DELIM_SIG = 0x4E
 WATCHED65 = WATCHED40 + (SPR_TXE65_FIFO, SPR_BMC65, SPR_TXE65_COPY, SPR_TXE65_RELEASE,
                          SPR_TXE65_FIFOS)
 # The AQM's SPRs as ucode65 uses them: the block ack bitmap it writes before
@@ -1004,6 +1007,66 @@ class TxEngine65(TxEngine40):
         self.agg_mpdus, self.mpdus_sent = super().aggregate(fifo), 0
         return self.agg_mpdus
 
+    def ppdu(self, frames):
+        """The PLCP of the rate the ucode sends at (its PHY control word in
+        SPR_TXE0_PHY_CTL, the rate block at SPR 0x351), the PSDU of frames
+        (an A-MPDU, its delimiters' CRC left 0, for MPDUs of a block ack
+        session, else the MPDU) and where each MPDU ends in it. With an
+        HT-SIG the length is the PSDU's; a VHT-SIG has none, and air() no
+        time for it."""
+        c = self.chip
+        rate = c.m.spr.get(SPR_TXE65_RATE, 0)
+        plcp = bytearray(b"".join(c.m.shm[(rate + 3 + i) & (len(c.m.shm) - 1)].to_bytes(2, "little")
+                                  for i in range(3)))
+        mpdus = [f[AC_TXH_LEN:] for f in frames]
+        mpdus = [m + struct.pack("<I", zlib.crc32(m)) for m in mpdus]
+        psdu, ends = b"", []
+        if not frames[0][6] & AC_MAC_AMPDU:
+            psdu, ends = mpdus[0], [len(mpdus[0])]
+        for m in mpdus if frames[0][6] & AC_MAC_AMPDU else ():
+            psdu += bytes(-len(psdu) % 4) + struct.pack(
+                "<HBB", (len(m) & 0xFFF) << 4 | (len(m) >> 12 & 3) << 2, 0, AMPDU_DELIM_SIG) + m
+            ends.append(len(psdu))
+        return self.plcp_len(plcp, len(psdu)), psdu, ends
+
+    def plcp_len(self, plcp, length):
+        """plcp with length in its HT-SIG, as it is with another encoding."""
+        out = bytearray(plcp)
+        if self.chip.m.spr.get(SPR_TXE0_PHY_CTL, 0) & PHY_CTL_ENC == ENC_HT:
+            out[1:3] = length.to_bytes(2, "little")
+        return bytes(out)
+
+    def launch(self, chunk, from_fifo):
+        """The MPDUs of the frame handed over last, each started by its own
+        SPR 0x320 write: the PPDU into sent at the first, each one's
+        COND_TX_POWER and COND_TX_DONE after its end on the air (its PSDU's
+        bytes up to it), the response timeout from the last one's end."""
+        c = self.chip
+        q = self.fifos[self.cur] if self.cur is not None and self.cur < FIFOS else []
+        if not (self.agg_mpdus and self.mpdus_sent < self.agg_mpdus and q and c.mhz):
+            return super().launch(chunk, from_fifo)
+        k = self.mpdus_sent
+        self.mpdus_sent += 1
+        first = self.fetched[self.cur] - self.agg_mpdus
+        frames = q[first:first + self.agg_mpdus]
+        if k == 0:
+            self.on_ppdu = self.ppdu(frames)
+            self.ppdu_start = c.clock + self.hold()
+            plcp, psdu, _ends = self.on_ppdu
+            self.sent.append((self.ppdu_start, self.cur, plcp + psdu,
+                              c.m.spr.get(SPR_TXE0_WM0, 0)))
+            self.log.append((c.clock, f"FIFO {self.cur} -> PHY, {self.agg_mpdus} MPDU(s), "
+                                      f"{len(psdu)} bytes"))
+        plcp, _psdu, ends = self.on_ppdu
+        end = self.ppdu_start - c.clock + self.air(self.plcp_len(plcp, ends[k]))[1]
+        _ifs, start, done = c.tx or (0, 0, 0)
+        self.missed = False
+        c.pending.append((c.steps + end + start, COND_TX_POWER))
+        c.pending.append((c.steps + end + done, COND_TX_DONE))
+        if k == len(frames) - 1 and len(frames[0]) > AC_TXH_LEN + 4 \
+                and not frames[0][AC_TXH_LEN + 4] & 1:
+            self.ack_wait(end + done)
+
     def agg_limits(self):
         spr = self.chip.m.spr
         params = spr.get(self.AQM.aggparams, 0)
@@ -1046,16 +1109,6 @@ class TxEngine65(TxEngine40):
                 self.bmc(cmd, self.cur)
             spr[SPR_BMC65] = value & ~(BMC65_AGGREGATE | BMC65_UPDATE_BA | BMC65_CONSUME |
                                        BMC65_OTHER)
-            return
-        if n == SPR_TXE40_SEND and value == TXE65_SEND_MPDU and self.agg_mpdus:
-            # the response timeout from the end of the last MPDU
-            self.mpdus_sent += 1
-            q = self.fifos[self.cur] if self.cur is not None else None
-            if self.mpdus_sent == self.agg_mpdus and q and self.chip.mhz:
-                first = q[self.fetched[self.cur] - self.agg_mpdus]
-                self.log.append((self.chip.clock, f"FIFO {self.cur} -> PHY, {self.agg_mpdus} MPDU(s)"))
-                if len(first) > AC_TXH_LEN + 4 and not first[AC_TXH_LEN + 4] & 1:
-                    self.ack_wait()
             return
         if n == SPR_TXE65_COPY:
             if value & TXE65_COPY_GO:
