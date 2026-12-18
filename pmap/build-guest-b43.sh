@@ -2,19 +2,23 @@
 # Builds a guest for boot.sh (GUEST=) that runs b43-next as an AP: Ubuntu
 # resolute's 7.0 kernel (b43-next follows the API from 6.18), b43-next from
 # $B43_NEXT built against its headers (gcc-14 or newer: the kernel's flags),
-# the firmware in $FW (b43/*.fw, b43-fwcutter's output), and the host's
-# hostapd and iw with their libraries. The init loads b43-next, starts
-# hostapd on wlan0 (SSID b43test, channel CHANNEL, HT40+ with HT40=1),
-# waits UPWAIT seconds, sets the TX rate mask RATES if given (iw's set
-# bitrates, commas for spaces: ht-mcs-2.4,15,sgi-2.4) and minstrel_ht's
-# FIXED_RATE (its rc_stats index: 215 HT40 short GI MCS15), takes 10.0.0.1/24
+# the firmware in $FW (b43/*.fw, b43-fwcutter's output, and b67/*.fw,
+# b67-fwcutter's, where there is one), and the host's hostapd and iw with
+# their libraries. The init loads b43-next, starts hostapd on wlan0 (SSID
+# b43test, band HW_MODE, g by default, channel CHANNEL, HT40+ with HT40=1,
+# the country COUNTRY if given, from the host's wireless-regdb), waits
+# UPWAIT seconds, sets the TX rate mask RATES if given (iw's set bitrates,
+# commas for spaces: ht-mcs-2.4,15,sgi-2.4) and minstrel_ht's FIXED_RATE
+# (its rc_stats index: 215 HT40 short GI MCS15), takes IP (10.0.0.1/24)
 # with a TCP sink on port 5001 (boardd.py --station-tcp), reads init.c's
-# step mark MARK (boardd.py --station MARK), then WAIT seconds, and prints
-# the station table.
+# step mark MARK (boardd.py --station MARK), pings PEER if given, then WAIT
+# seconds, and prints the station table. With ROLE=sta it joins b43test
+# instead (iw connect), waits UPWAIT seconds and pings PEER (10.0.0.1 by
+# default) from IP (10.0.0.2).
 #
 #   B43_NEXT=... FW=... build-guest-b43.sh OUTDIR    -> OUTDIR/vmlinuz, OUTDIR/initrd.gz
 #
-# Needs curl, dpkg-deb, zstd, cpio, gzip, make, gcc-14, hostapd and iw.
+# Needs curl, dpkg-deb, zstd, cpio, gzip, make, gcc-14, hostapd, iw and wireless-regdb.
 set -eu
 OUT=$(mkdir -p "$1" && cd "$1" && pwd)
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -42,9 +46,10 @@ make -C "$B43_NEXT" KSRC="$K" BUILD="$W/b43" B43_NEXT_DEBUG=${B43_NEXT_DEBUG:-y}
 	CC="$CC" HOSTCC="$CC" -j"$(nproc)" >b43.log 2>&1 || { tail -30 b43.log; exit 1; }
 
 I=$W/initrd
-mkdir -p "$I/bin" "$I/proc" "$I/sys" "$I/dev" "$I/run" "$I/etc" "$I/lib/modules" "$I/lib/firmware/b43"
+mkdir -p "$I/bin" "$I/proc" "$I/sys" "$I/dev" "$I/run" "$I/etc" "$I/lib/modules" \
+	"$I/lib/firmware/b43" "$I/lib/firmware/b67"
 cp root/usr/bin/busybox "$I/bin/"
-for a in sh mount insmod ip sleep cat echo poweroff ls dmesg nc; do
+for a in sh mount insmod ip sleep cat echo poweroff ls dmesg nc ping; do
 	ln -sf busybox "$I/bin/$a"
 done
 "$CC" -static -Os -o "$I/bin/mark" "$HERE/mark.c"
@@ -55,6 +60,8 @@ done
 cp "$W/b43/b43-next.ko" "$I/lib/modules/"
 strip --strip-debug "$I"/lib/modules/*.ko
 cp "$FW"/b43/*.fw "$I/lib/firmware/b43/"
+[ ! -d "$FW/b67" ] || cp "$FW"/b67/*.fw "$I/lib/firmware/b67/"
+cp /lib/firmware/regulatory.db /lib/firmware/regulatory.db.p7s "$I/lib/firmware/"
 for b in $(command -v hostapd) $(command -v iw); do
 	cp "$b" "$I/bin/"
 	for l in $(ldd "$b" | grep -o '/[^ ]*'); do
@@ -79,13 +86,24 @@ done
 for r in /sys/bus/pci/devices/*/resource0; do
 	[ "$(cat "${r%/resource0}/vendor")" = 0x14e4 ] && BAR=$r && break
 done
-if [ -e /sys/class/net/wlan0 ]; then
+[ -z "${COUNTRY:-}" ] || iw reg set "$COUNTRY"
+if [ -e /sys/class/net/wlan0 ] && [ "${ROLE:-ap}" = sta ]; then
+	ip link set wlan0 address "${MAC:-02:00:00:43:21:02}"
+	ip link set wlan0 up
+	echo "== connect"
+	iw dev wlan0 connect b43test
+	sleep "${UPWAIT:-25}"
+	iw dev wlan0 link
+	ip addr add "${IP:-10.0.0.2}/24" dev wlan0
+	ping -c "${PINGS:-5}" "${PEER:-10.0.0.1}"
+elif [ -e /sys/class/net/wlan0 ]; then
 	ip link set wlan0 address "${MAC:-02:00:00:43:21:01}"
 	cat >/etc/hostapd.conf <<EOC
 interface=wlan0
 driver=nl80211
 ssid=b43test
-hw_mode=g
+hw_mode=${HW_MODE:-g}
+$([ -n "${COUNTRY:-}" ] && echo "country_code=$COUNTRY")
 channel=${CHANNEL:-5}
 ieee80211n=1
 ht_capab=$([ "${HT40:-1}" = 1 ] && echo "[HT40+]")[SHORT-GI-20][SHORT-GI-40]
@@ -99,14 +117,15 @@ EOC
 		mount -t debugfs none /sys/kernel/debug
 		echo "$FIXED_RATE" >/sys/kernel/debug/ieee80211/phy0/rc/fixed_rate_idx
 	fi
-	ip addr add 10.0.0.1/24 dev wlan0
+	ip addr add "${IP:-10.0.0.1}/24" dev wlan0
 	(while :; do nc -l -p 5001 >/dev/null; done) &
 	mark "$BAR" "${MARK:-7}"
+	[ -z "${PEER:-}" ] || ping -c "${PINGS:-5}" "$PEER"
 fi
 sleep "${WAIT:-5}"
 echo "== done"
 iw dev wlan0 station dump
-dmesg | grep -iE "b43|bcma" | tail -40
+dmesg | grep -iE "b43|b67|bcma" | tail -60
 poweroff -f
 EOI
 chmod +x "$I/init"
