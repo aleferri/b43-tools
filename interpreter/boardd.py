@@ -34,7 +34,8 @@ which the device answers at once, bytes as two hex digits each:
 
 The reads are a capture's, replayed (replay.py), or with --dump an
 efw-bpdump dump's (bpdump.py), which also gives the configuration space's
-vendor part, but those of the cores the options model: with --d11 the D11
+vendor part, with --d11-efw the D11 core's from the chip's own firmware's
+trace of it (efw.py), but those of the cores the options model: with --d11 the D11
 core at that backplane address, the virtual chip (vchip.py) of core revision --corerev with its DMA engines,
 PHY_VER and MACCONTROL as the capture first reads them; its PHY and radio
 (devices.py) answer from the capture where it shows the hardware changing
@@ -52,7 +53,7 @@ the chip is a node on Revèrbd's air (airport.py). With
 
     boardd.py --socket PATH (--trace MMIOTRACE | --dump BPDUMP [--rom FILE])
               [--chip NAME | --bus FILE] [--srom FILE] [--host-core ADDR]
-              [--bar-size N] [--pcie-gen 1|2] [--d11 ADDR --corerev N]
+              [--bar-size N] [--pcie-gen 1|2] [--d11 ADDR --corerev N [--d11-efw TRACE]]
               [--station MARK [--station-mcs N --station-bw 20|40 ...]]
               [--ap [--ap-ssid SSID --ap-wmm [TXOPS] --ap-brcm FLAGS ...]]
               [--air SOCKET --node NAME]
@@ -72,6 +73,7 @@ import bpdump
 import busfile
 import core
 import devices
+import efw
 import replay
 import ssbagent
 import station
@@ -127,6 +129,17 @@ def first_read(rp, off, bits):
 def read_words(path):
     with open(path) as f:
         return [int(w, 16) for line in f for w in line.split("#")[0].split()]
+
+
+def dump_fallback(args):
+    """The dump of --dump, with --d11-efw the firmware's trace of its D11
+    core in place of that core's registers."""
+    fallback = bpdump.Dump(args.dump)
+    if args.d11_efw is None:
+        return fallback
+    if args.d11 is None:
+        raise SystemExit("boardd: --d11-efw needs --d11")
+    return bpdump.WithCore(fallback, args.d11, replay.Replay(efw.accesses(args.d11_efw)))
 
 
 def make_board(args, fallback):
@@ -236,6 +249,9 @@ def add_options(ap):
     ap.add_argument("--d11", type=lambda x: int(x, 0),
                     help="the D11 core's backplane address: model it")
     ap.add_argument("--corerev", type=int, help="the D11 core's revision")
+    ap.add_argument("--d11-efw", metavar="TRACE",
+                    help="with --dump and --d11: the chip's own firmware's trace of its D11 "
+                    "core (efw.py) answers the reads of that core no model answers")
     ap.add_argument("--psm-mhz", type=float, default=8.0,
                     help="PSM instructions per microsecond, a model (default 8: the "
                     "ucode's main loop runs without a nap while the driver sets "
@@ -339,7 +355,7 @@ def main():
         ap.error("--d11 needs --corerev")
 
     if args.dump:
-        fallback = bpdump.Dump(args.dump)
+        fallback = dump_fallback(args)
     else:
         fallback = replay.Replay(replay.mmiotrace(args.trace, args.bar_size),
                                  base=args.d11_offset)

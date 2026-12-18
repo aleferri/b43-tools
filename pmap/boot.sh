@@ -5,7 +5,8 @@
 #
 #   boot.sh QEMU MMIOTRACE DEVICE DIR [boardx.py options]
 #
-# MMIOTRACE is the capture, uncompressed; DEVICE bcm-board's IDs
+# MMIOTRACE is the capture, uncompressed, or with DUMP=1 an efw-bpdump dump
+# (boardx.py --dump); DEVICE bcm-board's IDs
 # (device-id=0x4727,subsys-vendor=0x103c,subsys-id=0x1795,revision=1);
 # BAR0's size is BAR (default 0x4000). SCAN=1 has the guest ask for a scan
 # (with --d11, so that the driver gets its frames out), WAIT is the seconds
@@ -42,7 +43,9 @@ fi
 mkdir -p "$DIR"
 SOCK=$DIR/s
 rm -f "$SOCK"
-${BOARDX:-python3 "$HERE/boardx.py"} --socket "$SOCK" --trace "$TRACE" --bar-size "$BAR" \
+SRC=--trace
+[ "${DUMP:-0}" = 1 ] && SRC=--dump
+${BOARDX:-python3 "$HERE/boardx.py"} --socket "$SOCK" $SRC "$TRACE" --bar-size "$BAR" \
 	--log "$DIR/access.log" --report "$DIR/report.txt" "$@" \
 	>/dev/null 2>"$DIR/boardx.err" &
 while [ ! -S "$SOCK" ]; do

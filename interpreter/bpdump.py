@@ -103,3 +103,70 @@ class Dump:
                       f"registers {name}:\n")
             for addr, n in counts.most_common(top):
                 out.write(f"  {addr:#010x}: {n}\n")
+
+
+class WithCore:
+    """A dump, with one core's registers a replay's (replay.py): those of a
+    capture of that core alone, as efw.py has the D11 core of the chip's own
+    firmware. A BAR0 offset whose backplane address is in the core's 4 KiB
+    goes to the replay at its offset in the core, every other to the dump;
+    first_read() and the devices' calibration (boardd.py) see the replay."""
+
+    CORE_SIZE = 0x1000
+
+    def __init__(self, dump, base, replay):
+        self.dump, self.base, self.replay = dump, base, replay
+        self.config = dump.config
+        self.queues = replay.queues
+        self.index = replay.index
+
+    @property
+    def locate(self):
+        return self.dump.locate
+
+    @locate.setter
+    def locate(self, fn):
+        self.dump.locate = fn
+
+    def rel(self, off):
+        addr = self.dump.locate(off) if self.dump.locate else None
+        if addr is not None and self.base <= addr < self.base + self.CORE_SIZE:
+            return addr - self.base
+        return None
+
+    def data_port(self, off):
+        rel = self.rel(off)
+        return None if rel is None else self.replay.data_port(rel)
+
+    def port_accesses(self, kind, read_flag=0):
+        return self.replay.port_accesses(kind, read_flag)
+
+    def read(self, off, bits):
+        rel = self.rel(off)
+        return self.dump.read(off, bits) if rel is None else self.replay.read(rel, bits)
+
+    def write(self, off, val, bits):
+        rel = self.rel(off)
+        if rel is None:
+            self.dump.write(off, val, bits)
+        else:
+            self.replay.write(rel, val, bits)
+
+    def value(self, off, bits):
+        rel = self.rel(off)
+        return self.dump.value(off, bits) if rel is None else self.replay.value(rel, bits)
+
+    def follow(self, write, bits, off, val):
+        rel = self.rel(off)
+        if rel is not None:
+            self.replay.follow(write, bits, rel, val)
+
+    def backplane_read(self, addr, bits):
+        return self.dump.backplane_read(addr, bits)
+
+    def backplane_write(self, addr, val, bits):
+        self.dump.backplane_write(addr, val, bits)
+
+    def report(self, out):
+        self.dump.report(out)
+        self.replay.report(out)

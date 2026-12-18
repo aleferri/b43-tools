@@ -40,7 +40,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))), "interpreter"))
 
 import boardd
-import bpdump
 import replay
 
 # The SROM's words by its revision
@@ -216,7 +215,7 @@ def main():
 
     log = open(args.log, "w", buffering=1 << 20)
     if args.dump:
-        rp = bpdump.Dump(args.dump)
+        rp = boardd.dump_fallback(args)
     else:
         rp = replay.Replay(replay.mmiotrace(args.trace, args.bar_size), base=args.d11_offset)
     b = boardd.make_board(args, rp)
