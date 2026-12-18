@@ -24,14 +24,21 @@ N) and then follows what the chip hands to the PHY from its FIFOs (txe.py's
   Association Response      ADDBA Request, TID 0, immediate, 64 MPDUs
   ADDBA Response            `ppdus` A-MPDUs of `members` QoS data MPDUs of
                             `length` bytes each, at MCS `mcs` (HT40 when
-                            `bw40`, short GI when `sgi`)
+                            `bw40`, short GI when `sgi`); with `tcp`, an ARP
+                            request for the AP's address instead
   Block Ack or ACK          the next A-MPDU, a DIFS and `gap_us` after the
                             response's end; without one the upload stops
 
+With `tcp` (the station's address, the AP's, the sink's port) the upload is
+an iperf3-like TCP flow (ipflow.py): ARP, then the SYN, then A-MPDUs of up to
+`members` MSS-sized segments while the window lets them out, until `ppdus`
+of them or the run's end. The AP's own traffic gets its answers: an ADDBA
+Request an ADDBA Response, a Block Ack Request a Block Ack.
+
 Every unicast management or data frame of the AP to it gets an ACK
 `SIFS_US` after the TX engine's end of it, an RTS a CTS. What it does goes to
-`log(text)` as "STA ..." lines, with the receive engine's events (rxe.py's
-log) and each push's RX header.
+`log(text)` as "STA ..." lines, with the receive and transmit engines' events
+(rxe.py's and txe.py's logs) and each push's RX header.
 The air times are the frames' at their rates; the chip's TX engine ends a
 frame after its own delays (vchip's `tx`), not after its air time.
 """
@@ -39,8 +46,10 @@ frame after its own delays (vchip's `tx`), not after its air time.
 import struct
 import zlib
 
+import ipflow
 import rxe
 import rxframe
+import txe
 
 MARK_BASE = 0x3F00
 SIFS_US = 16
@@ -49,13 +58,17 @@ PLCP_LEN = 6
 HT_PREAMBLE_US = {1: 32, 2: 36, 3: 40, 4: 44}     # L-STF/LTF/SIG, HT-SIG, HT-STF, the HT-LTFs
 FC_AUTH, FC_ASSOC_REQ, FC_ASSOC_RESP, FC_ACTION = 0x00B0, 0x0000, 0x0010, 0x00D0
 FC_QOS_DATA_TODS = 0x0188
-FC_RTS, FC_CTS, FC_ACK, FC_BA = 0x00B4, 0x00C4, 0x00D4, 0x0094
+FC_RTS, FC_CTS, FC_ACK, FC_BA, FC_BAR = 0x00B4, 0x00C4, 0x00D4, 0x0094, 0x0084
+FC_TYPE_DATA, FC_SUBTYPE_QOS = 0x0008, 0x0080
+BROADCAST = b"\xff" * 6
 DIFS_US = 34
+BA_TIMEOUT_US = 10000
 CAT_BA, ADDBA_REQ, ADDBA_RESP = 3, 0, 1
 # HT capabilities info: LDPC, 40 MHz, SM power save disabled, short GI 20 and
 # 40, TX STBC, RX STBC 1
 HT_CAP = 0x01EF
-AMPDU_PARAMS = 0x17             # 64 KiB, 4 us density
+AMPDU_PARAMS = 0x03             # 64 KiB; the density in bits 4:2
+HTSIG2_AGGREGATION = 0x08
 
 
 def fcs(mpdu):
@@ -66,6 +79,12 @@ def ofdm_plcp(mpdu, rate=0xB):
     """The six PLCP bytes b43 sees for a legacy OFDM frame: rate code (0xB:
     6 Mb/s) and length."""
     return struct.pack("<I", rate | len(mpdu) << 5) + b"\0\0"
+
+
+def legacy_us(mpdu):
+    """A frame's air time at 6 Mb/s: preamble and SIGNAL, then its
+    symbols (SERVICE, the bits, the tail)."""
+    return 20 + 4 * -(-(16 + 8 * len(mpdu) + 6) // 24)
 
 
 def ht_mbps(mcs, bw40, sgi):
@@ -79,12 +98,19 @@ def ie(eid, body):
 
 class Station:
     def __init__(self, chip, ap, me, ssid, start, log, mcs=15, bw40=True, sgi=True,
-                 ppdus=20, members=16, length=1500, gap_us=100):
+                 ppdus=20, members=16, length=1500, gap_us=100, tcp=None, density=5):
         self.chip, self.ap, self.me, self.ssid = chip, ap, me, ssid
+        self.flow = ipflow.TcpFlow(tcp[0], tcp[1], 50000, tcp[2]) if tcp else None
+        self.density = density      # the minimum MPDU start spacing it asks for: 2^(d - 3) us, none for 0
+        self.peer, self.idle = None, False
+        self.ppdu_us = 0
+        self.end = 0                # the clock the AP's last frame to us ends on the air
+        self.agg_rx = []            # sequence numbers of the AP's A-MPDU members so far
         self.start_mark, self.log = start, log
         self.mcs, self.bw40, self.sgi = mcs, bw40, sgi
         self.ppdus, self.members, self.length, self.gap_us = ppdus, members, length, gap_us
         self.state, self.seq, self.left, self.awaiting = "idle", 0, 0, False
+        self.data_seq = 0
         sent = chip.txe.sent
         station = self
 
@@ -94,14 +120,18 @@ class Station:
                 station.on_air(*item)
 
         chip.txe.sent = Watched(sent)
-        self.rxe_seen = 0
+        self.rxe_seen = self.txe_seen = 0
         service = chip.dma_service
 
         def dma_service():
+            station.resume()
             log = chip.rxe.log
             for clock, text in log[self.rxe_seen:]:
                 self.log(f"STA rxe {clock / chip.mhz:.1f} us {text}")
             self.rxe_seen = len(log)
+            for clock, text in chip.txe.log[self.txe_seen:]:
+                self.log(f"STA txe {clock / chip.mhz:.1f} us {text}")
+            self.txe_seen = len(chip.txe.log)
             for p in chip.rxe.fifo[chip.delivered:]:
                 self.log(f"STA push {p.rxhdr.hex()} pad {int(p.pad)} {p.data[:32].hex()}")
             service()
@@ -128,15 +158,65 @@ class Station:
         self.seq = (self.seq + 1) & 0xFFF
         return self.seq << 4
 
+    def next_data_seq(self):
+        """TID 0's own sequence counter, the one the ADDBA's SSN starts."""
+        self.data_seq = (self.data_seq + 1) & 0xFFF
+        return self.data_seq << 4
+
     def mgmt(self, fc, body):
         return fcs(struct.pack("<HH", fc, 0) + self.ap + self.me + self.ap +
                    struct.pack("<H", self.next_seq()) + body)
 
+    def now_us(self):
+        return self.chip.clock / self.chip.mhz
+
+    def data(self, da, body):
+        """A QoS data frame to the AP, TID 0."""
+        return fcs(struct.pack("<HH", FC_QOS_DATA_TODS, 0) + self.ap + self.me + da +
+                   struct.pack("<HH", self.next_data_seq(), 0) + body)
+
+    def resume(self):
+        """Out of segments to send after the last A-MPDU's response: the
+        next one once the window lets one out (an ACK of the sink's, the
+        flow's retransmission timer). An A-MPDU with no response for
+        BA_TIMEOUT_US counts as answered."""
+        if self.awaiting and self.flow and self.now_us() - self.ppdu_us > BA_TIMEOUT_US:
+            self.awaiting, self.idle = False, True
+            self.log("STA no Block Ack to the A-MPDU")
+        if self.idle and self.left and self.flow.can_send(self.now_us()):
+            self.idle = False
+            self.ppdu(self.chip.clock + self.us(DIFS_US + self.gap_us))
+
+    def on_data(self, mpdu):
+        """A data frame of the AP to us: ARP and the sink's TCP."""
+        fc = mpdu[0] | mpdu[1] << 8
+        body = mpdu[26 if fc & FC_SUBTYPE_QOS else 24:]
+        pkt = ipflow.parse(body)
+        if pkt is None or self.flow is None:
+            return
+        if pkt[0] == "arp":
+            _k, op, sha, spa, _tha, tpa = pkt
+            if op == ipflow.ARP_REQUEST and tpa == self.flow.src:
+                self.send(self.data(sha, ipflow.arp(ipflow.ARP_REPLY, self.me, self.flow.src,
+                                                    sha, spa)), REPLY_US, "ARP reply")
+            elif op == ipflow.ARP_REPLY and spa == self.flow.dst and self.state == "arp":
+                self.peer = sha
+                self.state = "tcp"
+                self.send(self.data(self.peer, self.flow.syn(self.now_us())), REPLY_US, "TCP SYN")
+            return
+        for reply in self.flow.on_segment(pkt, self.now_us()):
+            self.send(self.data(self.peer, reply), REPLY_US, "TCP ACK")
+        if self.flow.state == "established" and self.state == "tcp":
+            self.state = "data"
+            self.left = self.ppdus
+            self.idle = True
+        self.resume()
+
     def send(self, mpdu, after_us, what):
-        """A legacy frame at 6 Mb/s, after_us from now (or from the end of
-        what the air holds)."""
+        """A legacy frame at 6 Mb/s, after_us from now or from the end on the
+        air of the AP's frame it answers, whichever is later."""
         f = rxe.RxFrame(ofdm_plcp(mpdu) + mpdu, ra_match=True, bss_match=True)
-        self.chip.rxe.rx_frame(f, at=self.chip.clock + self.us(after_us))
+        self.chip.rxe.rx_frame(f, at=max(self.chip.clock, self.end) + self.us(after_us))
         self.log(f"STA {what} {len(mpdu)} bytes")
 
     def on_air(self, clock, fifo, data, wm0):
@@ -144,8 +224,24 @@ class Station:
         if len(mpdu) < 16 or mpdu[4:10] != self.me:
             return
         fc = mpdu[0] | mpdu[1] << 8
-        self.log(f"STA rx fc {fc:#06x} fifo {fifo} {len(mpdu)} bytes, state {self.state}")
-        done = self.chip.txe.done_steps(data)
+        txe_ = self.chip.txe
+        role = txe_.roles[len(txe_.sent) - 1] if len(txe_.roles) == len(txe_.sent) else None
+        self.log(f"STA rx fc {fc:#06x} fifo {fifo} {len(mpdu)} bytes, state {self.state}"
+                 + (f", A-MPDU member ({role[0]})" if role else ""))
+        if role:
+            self.member(mpdu, fc, role)
+            return
+        done = txe_.done_steps(data)
+        self.end = clock + done
+        if fc == FC_BAR:
+            ssn = struct.unpack_from("<H", mpdu, 18)[0]
+            ba = fcs(struct.pack("<HH", FC_BA, 0) + mpdu[10:16] + self.me +
+                     struct.pack("<HHQ", 0x0004, ssn, (1 << 64) - 1))
+            self.chip.rxe.rx_frame(rxe.RxFrame(ofdm_plcp(ba) + ba, ra_match=True, bss_match=True,
+                                               plcp_us=10, air_us=legacy_us(ba), response=True),
+                                   at=clock + done + self.us(SIFS_US))
+            self.log("STA Block Ack to a Block Ack Request")
+            return
         if fc >> 2 & 3 == 1 and fc != FC_RTS:
             if self.awaiting and fc in (FC_BA, FC_ACK):
                 self.awaiting = False
@@ -157,13 +253,28 @@ class Station:
                 if self.left:
                     self.ppdu(clock + done + self.us(DIFS_US + self.gap_us))
             return
-        rsp = fcs(struct.pack("<HH", FC_CTS if fc == FC_RTS else FC_ACK, 0) + mpdu[10:16])
+        if fc != FC_RTS and self.aggregated(data):
+            seq = struct.unpack_from("<H", mpdu, 22)[0] >> 4
+            tid = mpdu[24] & 0xF if fc & FC_SUBTYPE_QOS else 0
+            rsp = fcs(struct.pack("<HH", FC_BA, 0) + mpdu[10:16] + self.me +
+                      struct.pack("<HHQ", tid << 12 | 0x0004, seq << 4, 1))
+        else:
+            rsp = fcs(struct.pack("<HH", FC_CTS if fc == FC_RTS else FC_ACK, 0) + mpdu[10:16])
         self.chip.rxe.rx_frame(rxe.RxFrame(ofdm_plcp(rsp) + rsp, ra_match=True, bss_match=True,
-                                           plcp_us=10, air_us=34),
+                                           plcp_us=10, air_us=legacy_us(rsp), response=True),
                                at=clock + done + self.us(SIFS_US))
         if fc == FC_RTS:
             return
+        if fc & 0x000C == FC_TYPE_DATA:
+            self.on_data(mpdu)
+            return
         body = mpdu[24:]
+        if fc == FC_ACTION and body[:2] == bytes([CAT_BA, ADDBA_REQ]):
+            token, params, timeout, ssn = struct.unpack_from("<BHHH", body, 2)
+            self.log(f"STA ADDBA request of the AP, parameters {params:#06x}, SSN {ssn >> 4}")
+            self.send(self.mgmt(FC_ACTION, bytes([CAT_BA, ADDBA_RESP, token]) +
+                                struct.pack("<HHH", 0, params, timeout)), REPLY_US, "ADDBA response")
+            return
         if fc == FC_AUTH and self.state == "auth":
             self.state = "assoc"
             self.send(self.mgmt(FC_ASSOC_REQ, self.assoc_body()), REPLY_US, "assoc request")
@@ -172,20 +283,53 @@ class Station:
             self.log(f"STA associated, status {status}, AID {struct.unpack_from('<H', body, 4)[0] & 0x3FFF}")
             self.state = "addba"
             self.send(self.mgmt(FC_ACTION, bytes([CAT_BA, ADDBA_REQ, 1]) +
-                                struct.pack("<HHH", 64 << 6 | 2, 0, (self.seq + 1) << 4)),
+                                struct.pack("<HHH", 64 << 6 | 2, 0, (self.data_seq + 1) << 4)),
                       1000, "ADDBA request")
         elif fc == FC_ACTION and body[:2] == bytes([CAT_BA, ADDBA_RESP]) and self.state == "addba":
             status, params = struct.unpack_from("<HH", body, 3)
             self.log(f"STA ADDBA response, status {status}, parameters {params:#06x}")
+            if self.flow:
+                self.state = "arp"
+                self.send(self.data(BROADCAST, ipflow.arp(ipflow.ARP_REQUEST, self.me, self.flow.src,
+                                                          bytes(6), self.flow.dst)),
+                          REPLY_US, "ARP request")
+                return
             self.state = "data"
             self.left = self.ppdus
             self.ppdu(self.chip.clock + self.us(1000))
+
+    def member(self, mpdu, fc, role):
+        """An MPDU of the AP's A-MPDU: its sequence number noted, the Block
+        Ack SIFS after the last one, for those received."""
+        kind, end = role
+        self.agg_rx.append(struct.unpack_from("<H", mpdu, 22)[0] >> 4)
+        if fc & 0x000C == FC_TYPE_DATA:
+            self.on_data(mpdu)
+        if kind != "last":
+            return
+        ssn = self.agg_rx[0]
+        bitmap = sum(1 << ((s - ssn) & 0xFFF) for s in self.agg_rx if (s - ssn) & 0xFFF < 64)
+        tid = mpdu[24] & 0xF if fc & FC_SUBTYPE_QOS else 0
+        ba = fcs(struct.pack("<HH", FC_BA, 0) + mpdu[10:16] + self.me +
+                 struct.pack("<HHQ", tid << 12 | 0x0004, ssn << 4, bitmap))
+        self.end = end
+        self.chip.rxe.rx_frame(rxe.RxFrame(ofdm_plcp(ba) + ba, ra_match=True, bss_match=True,
+                                           plcp_us=10, air_us=legacy_us(ba), response=True),
+                               at=end + self.us(SIFS_US))
+        self.log(f"STA Block Ack to an A-MPDU of {len(self.agg_rx)}, SSN {ssn}")
+        self.agg_rx = []
+
+    def aggregated(self, data):
+        """An HT PPDU with HT-SIG2's aggregation bit (txe.htsig()'s layout of
+        the PLCP): its MPDUs want a Block Ack."""
+        ctl = self.chip.txe.phy_ctl()
+        return ctl is not None and ctl & txe.PHY_CTL_ENC == txe.ENC_HT and bool(data[3] & HTSIG2_AGGREGATION)
 
     def assoc_body(self):
         rates = ie(1, bytes([0x82, 0x84, 0x8B, 0x96, 0x0C, 0x12, 0x18, 0x24]))
         ext = ie(50, bytes([0x30, 0x48, 0x60, 0x6C]))
         mcs_set = bytes([0xFF, 0xFF] + [0] * 10 + [0x01, 0, 0, 0])
-        ht = ie(45, struct.pack("<HB", HT_CAP, AMPDU_PARAMS) + mcs_set + bytes(2 + 4 + 1))
+        ht = ie(45, struct.pack("<HB", HT_CAP, AMPDU_PARAMS | self.density << 2) + mcs_set + bytes(2 + 4 + 1))
         wmm = ie(221, bytes([0x00, 0x50, 0xF2, 0x02, 0x00, 0x01, 0x00]))
         return struct.pack("<HH", 0x0421, 10) + ie(0, self.ssid) + rates + ext + ht + wmm
 
@@ -193,13 +337,24 @@ class Station:
         llc = bytes([0xAA, 0xAA, 0x03, 0, 0, 0, 0x08, 0x00])
         payload = (llc + bytes(self.length))[:self.length]
         return fcs(struct.pack("<HH", FC_QOS_DATA_TODS, 0) + self.ap + self.me +
-                   bytes.fromhex("020000000099") + struct.pack("<HH", self.next_seq(), 0) + payload)
+                   bytes.fromhex("020000000099") + struct.pack("<HH", self.next_data_seq(), 0) + payload)
 
     def ppdu(self, at):
         """The next A-MPDU of the upload."""
         mbps = ht_mbps(self.mcs, self.bw40, self.sgi)
         pre = HT_PREAMBLE_US[(self.mcs >> 3) + 1]
-        mpdus = [self.qos_data() for _ in range(self.members)]
+        if self.flow:
+            mpdus = []
+            while len(mpdus) < self.members:
+                seg = self.flow.next_data(at / self.chip.mhz)
+                if seg is None:
+                    break
+                mpdus.append(self.data(self.peer, seg))
+            if not mpdus:
+                self.idle = True
+                return
+        else:
+            mpdus = [self.qos_data() for _ in range(self.members)]
         first = rxframe.htsig(self.mcs, sum(4 + len(m) for m in mpdus) +
                               sum(-len(m) % 4 for m in mpdus[:-1]),
                               0x0E | (0x80 if self.sgi else 0), self.bw40) + mpdus[0]
@@ -209,6 +364,7 @@ class Station:
         self.chip.rxe.rx_frame(f, at=at)
         self.left -= 1
         self.awaiting = True
-        self.log(f"STA A-MPDU {self.ppdus - self.left} of {self.ppdus}: {self.members} x "
-                 f"{self.length} bytes at MCS {self.mcs}, {'40' if self.bw40 else '20'} MHz, "
-                 f"{mbps:.0f} Mb/s")
+        self.ppdu_us = at / self.chip.mhz
+        self.log(f"STA A-MPDU {self.ppdus - self.left} of {self.ppdus}: {len(mpdus)} x "
+                 f"{len(mpdus[0])} bytes at MCS {self.mcs}, {'40' if self.bw40 else '20'} MHz, "
+                 f"{mbps:.0f} Mb/s" + (f", {self.flow.acked()} bytes acked" if self.flow else ""))

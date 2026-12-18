@@ -191,10 +191,13 @@ def make_board(args, fallback):
             c, rel = b.core(addr)
             return c.mmio_read(rel, 32) if c is not None and c is not chip else 0
         chip.bp_read = bp_read
+    if args.ampdu_slack is not None:
+        chip.txe.ampdu_slack_us = args.ampdu_slack
     if args.station is not None:
         station.Station(chip, args.station_ap, args.station_me, args.station_ssid.encode(),
                         args.station, b.event, mcs=args.station_mcs, bw40=args.station_bw == 40,
-                        ppdus=args.station_ppdus, members=args.station_members).attach(b)
+                        ppdus=args.station_ppdus, members=args.station_members,
+                        tcp=args.station_tcp, density=args.station_density).attach(b)
     if args.ssb_ids:
         ssbagent.wrap(b.cores, args.ssb_ids)
     if args.air:
@@ -203,6 +206,11 @@ def make_board(args, fallback):
         accesspoint.AccessPoint(chip, args.ap_bssid, args.ap_ssid.encode(), args.ap_channel,
                                 b.event, wmm=args.ap_wmm, brcm=args.ap_brcm)
     return b
+
+
+def tcp_endpoints(text):
+    me, ap, port = text.split(",")
+    return socket.inet_aton(me), socket.inet_aton(ap), int(port)
 
 
 def add_options(ap):
@@ -252,6 +260,15 @@ def add_options(ap):
     ap.add_argument("--station-ppdus", type=int, default=20)
     ap.add_argument("--station-members", type=int, default=16,
                     help="MPDUs of each upload PPDU; 1 sends them unaggregated")
+    ap.add_argument("--station-density", type=int, choices=range(8), default=5,
+                    help="the minimum MPDU start spacing the station asks for, 802.11's "
+                    "code (0 none, 5 4 us, 6 8 us; default 5)")
+    ap.add_argument("--ampdu-slack", type=float, metavar="US",
+                    help="how long the PHY waits for the next member of the chip's A-MPDU "
+                    "after the last one's tail, before corerev 40 (txe.py, a hypothesis; default 0)")
+    ap.add_argument("--station-tcp", metavar="ME,AP,PORT", type=tcp_endpoints,
+                    help="the upload is a TCP flow from address ME to a sink on AP:PORT "
+                    "(station.py, ipflow.py)")
     ap.add_argument("--ssb-ids", metavar="IDHIGH,...",
                     type=lambda x: [int(v, 0) for v in x.split(",")],
                     help="an SSB chip's cores answer these IDHIGH, from the first "
