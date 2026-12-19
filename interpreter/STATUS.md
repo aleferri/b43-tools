@@ -220,6 +220,19 @@ With `--host` the frames of the TX rings go to the chip's TX engine and the
 firmware reads the statuses the ucode writes: a scan's probe requests go
 out. Then the PSMx's suspend fails, the PSMx not modelled.
 
+
+Core revision 130
+-----------------
+
+The BCM63178's ucode_mu130_1 and ucodex_mu130_1 (b67's firmware files, the
+RAX50v2's wl's uploads) are a wider instruction set, decoded by psm130.py:
+54-bit words, psm64.py's opcodes in 11 bits, 14-bit operands, the offset
+registers at SPR 0x220 and COND_TRUE at 0x5F. `psm130.py
+ucode_mu130_1.fw` from PC 0 runs 24597 instructions with no unknown one: it
+clears shared memory 0x0000-0x1FFF and halts at its first bus instruction,
+to SPR 0x0C2 after waiting on its bit 15. No core.py profile: the buses,
+conditions and handshakes are not read yet.
+
 Hardware read from the ucode
 ----------------------------
 
@@ -295,4 +308,5 @@ Not modelled, or not known
 - arch5: nothing measured on hardware.
 - Revisions other than 5, 11, 16, 22, 24, 26, 29, 30, 40, 42, 49: profile of
   their generation, reported as assumed. Corerev 4 and earlier: no
-  instruction set.
+  instruction set; 128 and later: an instruction set (psm130.py), no
+  profile.

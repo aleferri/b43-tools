@@ -331,13 +331,13 @@ _PROFILES = (
                     host_regs=(XMTFIFOCMD_BUSY, AGGFIFODATA0_GO))),
     # corerev 42's but for the instruction set, the buses and the enable's
     # condition: nothing else of it read yet
-    ((64, None), Core(corerev=65, isa=psm64, buses=(PHY64, RADIO64, TEMPLATE40),
-                      handshakes=(CORECTL, ADDR_CMD), tx_go=TX_SERIAL,
-                      read_from=(), crypto=CRYPTO40,
-                      host_regs=(XMTFIFOCMD_BUSY, AGGFIFODATA0_GO),
-                      macctl_conds=MACCTL_CONDS64, cond_map=COND_MAP64,
-                      w1c_sprs=(0x08E,), rx_brc=RX_BRC64, rx_next_len=True,
-                      rx_ra_cond=RX_RA_COND64)),
+    ((64, 127), Core(corerev=65, isa=psm64, buses=(PHY64, RADIO64, TEMPLATE40),
+                     handshakes=(CORECTL, ADDR_CMD), tx_go=TX_SERIAL,
+                     read_from=(), crypto=CRYPTO40,
+                     host_regs=(XMTFIFOCMD_BUSY, AGGFIFODATA0_GO),
+                     macctl_conds=MACCTL_CONDS64, cond_map=COND_MAP64,
+                     w1c_sprs=(0x08E,), rx_brc=RX_BRC64, rx_next_len=True,
+                     rx_ra_cond=RX_RA_COND64)),
 )
 
 
