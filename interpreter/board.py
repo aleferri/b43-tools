@@ -20,6 +20,8 @@ BAR0 of a 16 KiB host interface, pcicfg.h's PCI_16KB0_*:
   0x2000-0x2FFF  the host core, PCI or PCIe
   0x3000-0x3FFF  ChipCommon, at the backplane's first core
 The vendor configuration registers (0x40-0xFF) read back what was written.
+With a window, BAR0 maps the backplane flat from it instead, as the
+BCM63178's integrated WLAN does at 0x84000000.
 A dongle's BAR2 is a window on the backplane at PCI_BAR1_WIN (config 0x84).
 
 A core is a model of its registers at a backplane address: mmio_read(off,
@@ -54,8 +56,10 @@ PCIE2_BAR0_WIN2 = 0x70
 
 
 class Board:
-    def __init__(self, fallback, host_core=None, pcie_gen=1, cores=None, hold=False):
+    def __init__(self, fallback, host_core=None, pcie_gen=1, cores=None, hold=False,
+                 window=None):
         self.fallback = fallback
+        self.window = window
         self.host_core = host_core
         self.win2_reg = PCIE2_BAR0_WIN2 if pcie_gen == 2 else BAR0_WIN2
         self.cores = cores or {}
@@ -72,6 +76,8 @@ class Board:
 
     def backplane(self, off):
         """The backplane address BAR0 offset off reaches."""
+        if self.window is not None:
+            return self.window + off
         region, rel = off & ~0xFFF, off & 0xFFF
         if region == 0x0000:
             return self.config_word(BAR0_WIN) + rel

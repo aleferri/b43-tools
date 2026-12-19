@@ -148,7 +148,7 @@ def make_board(args, fallback):
             args.d11, args.corerev = chip["d11"]
         if args.pcie_gen is None:
             args.pcie_gen = chip.get("pcie_gen", 1)
-    b = board.Board(fallback, args.host_core, args.pcie_gen or 1)
+    b = board.Board(fallback, args.host_core, args.pcie_gen or 1, window=args.window)
     if hasattr(fallback, "locate"):
         fallback.locate = b.backplane
         b.config[0x40:0x100] = fallback.config[0x40:0x100]
@@ -158,7 +158,7 @@ def make_board(args, fallback):
         b.regions = backplane.memories(args.chip, rom)
     if args.d11 is None:
         return b
-    phy_ver = first_read(fallback, PHY_VER, 16)
+    phy_ver = first_read(fallback, args.d11_offset + PHY_VER, 16)
     phy_type, phy_rev = phy_ver >> 8 & 0xF, phy_ver & 0xFF
     if phy_type == PHY_TYPE_LCNXN:
         phy_type, phy_rev = 0x04, phy_rev + 16
@@ -174,7 +174,7 @@ def make_board(args, fallback):
                       tx=TX_ENGINE, mhz=args.psm_mhz, phy_version=phy_ver,
                       skip_time_waits=True, nap_us=NAP_US, access_us=args.access_us,
                       dma_fifos=DMA_FIFOS, event=b.event, radio_read_flag=read_flag)
-    chip.macctl = first_read(fallback, MACCONTROL, 32)
+    chip.macctl = first_read(fallback, args.d11_offset + MACCONTROL, 32)
     if args.chip is not None:
         b.cores[backplane.wrapper(args.chip, args.d11)].on_reset = \
             lambda: setattr(chip, "macctl", MACCONTROL_RESET)
@@ -228,6 +228,9 @@ def add_options(ap):
     ap.add_argument("--d11-offset", type=lambda x: int(x, 0), default=0, metavar="OFF",
                     help="the D11 core's BAR0 offset, where the replay finds its data "
                     "ports: 0 on a PCI board, 0x1000 on the BCM63178's WLAN (default 0)")
+    ap.add_argument("--window", type=lambda x: int(x, 0), metavar="ADDR",
+                    help="BAR0 maps the backplane flat from ADDR: 0x84000000 on the "
+                    "BCM63178's WLAN")
     ap.add_argument("--pcie-gen", type=int, choices=(1, 2),
                     help="the host core's PCIe generation (default the chip's, else 1)")
     ap.add_argument("--d11", type=lambda x: int(x, 0),
