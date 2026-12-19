@@ -42,6 +42,13 @@ FIFO: the TX header in the firmware's format, then the frame.
                  sends the beacon at each TBTT and its ACKs, 16 bytes from
                  pointer 0 (core.py's TX_TEMPLATE raises the TX
                  conditions).
+  FIFO read      the engine reads what it sends to the PHY out of the FIFO at
+                 READ_BYTES_PER_US, and a copy from the FIFO to shared memory
+                 starts once that read ends, a hypothesis (before corerev 40):
+                 on the RT-AC56U (b43-next #54) 182-byte A-MPDU members
+                 underflow at MCS 15 40 MHz with a short GI, 5.0 us, and not
+                 with a long one, 5.6 us, while 106-byte ones padded to
+                 4.05 us go: 54 to 62 bytes/us with ucode30_mimo at 35.
   template data  a write of SPR 0x0B0 or 0x0B1 goes to its half of the
                  template RAM cell at the pointer in SPR 0x0A8 (ucode30_mimo
                  0x03E6..0x03EC); on which of the two the hardware stores
@@ -152,6 +159,7 @@ SPR_TXE0_TPL_TXPTR, SPR_TXE0_TPL_PTR = 0x0A6, 0x0A8
 TPL_DATA = (0x0B0, 0x0B1)       # the cell at SPR_TXE0_TPL_PTR, low half first
 COND_TX_BUSY = 0x2F             # OpenFWWF's COND_TX_BUSY
 COPY_BYTES_PER_US = 400         # FIFO to shared memory, a model
+READ_BYTES_PER_US = 58          # FIFO to the PHY, a model
 FIFOS = 8
 SPR_TXE0_CTL, SPR_TXE0_AUX, SPR_TXE0_WM0, SPR_TXE0_WM1 = 0x080, 0x081, 0x084, 0x085
 SPR_TME_MASK0, SPR_TME_VAL0 = 0x0C0, 0x0E0
@@ -345,6 +353,7 @@ class TxEngine:
         self.cur = None             # FIFO the engine reads
         self.pos = 0                # read position in its first frame
         self.busy_until = None      # clock at which a copy ends
+        self.read_until = 0         # clock at which the read of what went to the PHY ends
         self.sent = []              # (clock, fifo, bytes, WM0) handed to the PHY
         self.streams = []           # (clock its data streams, clock, fifo, bytes) not in sent yet
         self.status = []            # TxStatus, every one the ucode wrote
@@ -639,15 +648,17 @@ class TxEngine:
         return bytes(c.template.read(at & ~3) >> 8 * (at & 3) & 0xFF
                      for at in range(start, start + c.m.spr.get(SPR_TXE0_TX_COUNT, 0)))
 
-    def to_shm(self, chunk, source):
-        """Copy chunk to shared memory at byte address TX_SHM_ADDR."""
+    def to_shm(self, chunk, source, start=None):
+        """Copy chunk to shared memory at byte address TX_SHM_ADDR, from start
+        on (default now)."""
         c = self.chip
         shm = c.m.shm
         addr = c.m.spr.get(SPR_TXE0_TX_SHM_ADDR, 0)
         for i in range(0, len(chunk), 2):
             w = chunk[i] | (chunk[i + 1] << 8 if i + 1 < len(chunk) else 0)
             shm[((addr + i) >> 1) & (len(shm) - 1)] = w
-        self.busy_until = c.clock + c.rxe._clock(1 + len(chunk) / COPY_BYTES_PER_US)
+        start = c.clock if start is None else max(c.clock, start)
+        self.busy_until = start + c.rxe._clock(1 + len(chunk) / COPY_BYTES_PER_US)
         self.log.append((c.clock, f"{source} -> SHM {addr:#06x}, {len(chunk)} bytes"))
 
     def select(self, value):
@@ -682,8 +693,10 @@ class TxEngine:
         count = spr.get(SPR_TXE0_TX_COUNT, 0) if value & SELECT_USE_TXCNT else len(frame) - self.pos
         chunk = frame[self.pos:self.pos + count]
         if dst == SELECT_DST_SHM:
-            self.to_shm(chunk, f"FIFO {fifo}")
+            self.to_shm(chunk, f"FIFO {fifo}", self.read_until)
         elif dst == SELECT_DST_PHY:
+            self.read_until = (max(c.clock, self.read_until)
+                               + c.rxe._clock(len(chunk) / READ_BYTES_PER_US))
             if self.ampdu is not None or spr.get(SPR_TXE0_AMPDU, 0) & AMPDU_MORE:
                 self.launch_member(fifo, chunk, frame[TXH_NULL_DELIM])
             else:
