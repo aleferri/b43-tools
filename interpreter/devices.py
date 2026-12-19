@@ -238,6 +238,20 @@ class BusyBits:
         return (self.value, self.since)
 
 
+class IqEstimate(BusyBits):
+    """An I/Q estimator whose START bits clear once the sample count (the
+    `samcnt` register, written before the start) is taken at `msps`
+    million samples a second; the count reads 0 where nothing wrote it."""
+
+    def __init__(self, reg, bits, samcnt, msps):
+        super().__init__(reg, bits, us=0)
+        self.samcnt, self.msps = samcnt, msps
+
+    def write(self, addr, value):
+        self.us = self.device.read(self.samcnt) / self.msps
+        super().write(addr, value)
+
+
 class StatusBits:
     """A register that reads `status` on top of what was written while the
     `trigger` bits are written set."""
@@ -351,7 +365,14 @@ class WriteOneClear:
 
 # PHY types as in PHY_VER bits 11:8 (b43.h's B43_PHYTYPE_*).
 PHY_BEHAVIOURS = {
-    0x04: lambda: [TablePort(None, 0x072, 0x073, 0x074)],                 # N
+    0x04: lambda: [                                                       # N
+        TablePort(None, 0x072, 0x073, 0x074),
+        # The RX I/Q estimate (IQEST_CMD bit 0, IQEST_SAMCNT): on the HP
+        # BCM43228 (mmio-attach) 34..71 us for 0x400 samples, 408..838 for
+        # 0x4000; 20 Msps gives the longer ones. wl 7.14's ucode waits on
+        # it and answers no MAC suspend meanwhile.
+        IqEstimate(0x129, 0x0001, samcnt=0x12B, msps=20),
+    ],
     0x05: lambda: [                                                       # LP
         TablePort(None, 0x455, 0x456, 0x457),
         # The HP 550's BCM4312 (mmio-attach): the RX I/Q estimate, busy at
