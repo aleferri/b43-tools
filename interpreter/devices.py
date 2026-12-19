@@ -252,6 +252,63 @@ class IqEstimate(BusyBits):
         super().write(addr, value)
 
 
+class BusyByCommand(BusyBits):
+    """BusyBits whose time is the command's: `times` by the written value's
+    `mask` bits, `us` for a command not in it."""
+
+    def __init__(self, reg, bits, us, times, mask):
+        super().__init__(reg, bits, us)
+        self.default, self.times, self.mask = us, times, mask
+
+    def write(self, addr, value):
+        self.us = self.times.get(value & self.mask, self.default)
+        super().write(addr, value)
+
+
+class SamplePlay:
+    """A sample player: `start` written to `cmd` sets `playing` in `stat`
+    until `stop` is; the command's bits read back clear, `stat` reads only
+    the player's state."""
+
+    def __init__(self, cmd, stat, start, stop, playing):
+        self.cmd, self.stat, self.start, self.stop, self.playing = cmd, stat, start, stop, playing
+        self.registers = (cmd, stat)
+        self.value = None
+        self.on = False
+
+    def write(self, addr, value):
+        if addr != self.cmd:
+            return
+        self.value = value & ~(self.start | self.stop)
+        if value & self.stop:
+            self.on = False
+        elif value & self.start:
+            self.on = True
+
+    def read(self, addr):
+        if addr == self.stat:
+            return self.playing if self.on else 0
+        return self.value or 0
+
+    def known(self, addr):
+        return addr == self.stat or self.value is not None
+
+    def observe(self, addr, value):
+        if addr == self.stat:
+            self.on = bool(value & self.playing)
+        else:
+            self.value = value
+
+    def waiting(self):
+        return False
+
+    def next_change(self):
+        return None
+
+    def snapshot(self):
+        return (self.value, self.on)
+
+
 class StatusBits:
     """A register that reads `status` on top of what was written while the
     `trigger` bits are written set."""
@@ -372,6 +429,21 @@ PHY_BEHAVIOURS = {
         # 0x4000; 20 Msps gives the longer ones. wl 7.14's ucode waits on
         # it and answers no MAC suspend meanwhile.
         IqEstimate(0x129, 0x0001, samcnt=0x12B, msps=20),
+        # The same capture: the TX I/Q-LO calibration's start (IQLOCAL_CMD
+        # bit 15), polled until clear, by the command's low byte 606..1261
+        # us for 0x34 and 0x84, the median 634, 891..1864 for 0x56 (918),
+        # 1040..2157 for 0x67 (1070); a start at 0x2BE (bit 0, after the
+        # AFE and RF overrides), 753..12001 us, the median 783; the RF
+        # sequence's triggers (RFSEQTR) and 0x2FF bit 0, never read set
+        # (the first read after them 28 and 16 us on at the earliest); the
+        # sample player (SAMP_CMD start, stop; SAMP_STAT bit 0 from the
+        # start to the stop: wl 6.30 stops it when it reads it).
+        BusyByCommand(0x0C0, 0x8000, us=634, mask=0x00FF,
+                      times={0x34: 634, 0x84: 634, 0x56: 918, 0x67: 1070}),
+        BusyBits(0x2BE, 0x0001, us=783),
+        BusyBits(0x0A3, 0x003F, us=0),
+        BusyBits(0x2FF, 0x0001, us=0),
+        SamplePlay(0x0C3, 0x0C7, start=0x0001, stop=0x0002, playing=0x0001),
     ],
     0x05: lambda: [                                                       # LP
         TablePort(None, 0x455, 0x456, 0x457),

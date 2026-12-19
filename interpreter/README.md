@@ -203,13 +203,16 @@ follow them.
 ports, busy bits, status bits), chosen by PHY type and radio id; the table
 ports of N, HT, LP and LCN follow b43's and brcmsmac's accesses and the
 ucode's, not a capture. The LCN40's busy bits, the TX I/Q-LO calibration's
-and the PAPD's, are the HP 2230's capture's. A device with a source answers
+and the PAPD's, are the HP 2230's capture's; the N-PHY's (the RX I/Q
+estimate, the TX I/Q-LO calibration, 0x2BE, the RF sequence's triggers,
+0x2FF) and its sample player the HP BCM43228's. A device with a source answers
 the host from it where it does not model a register, and `calibrated()`
 learns from a capture which bits and which table cells the hardware changes
 (on the HP 2230: 9 PHY registers, 196 cells of tables 0 and 24, 17 radio
 registers), so that the rest reads back as written. `devcheck.py`
 replays the PHY and radio accesses of a capture on them and counts the reads
-they predict right:
+they predict right; `--clock` runs the devices on the capture's time, where
+its lines carry it to the microsecond (mmio2ops' of an mmiotrace):
 
     ./devcheck.py cold01-clean.txt --phy-type 0xb --radio-id 0x2069
 
