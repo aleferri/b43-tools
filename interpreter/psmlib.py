@@ -75,10 +75,10 @@ conditions):
     checked against hardware.
   - jext/jnext: their operands are a dummy r0 in b43-dasm, so they test an
     external hardware condition selected by the low 7 bits of the opcode,
-    bit 7 asking for an EOI of the same signal. Only COND_TRUE (0x7F) is
-    known; every other selector is a STUB read from ext_flags (False by
-    default), so a loop waiting on the hardware does not end here unless
-    the caller models that condition.
+    bit 7 asking for an EOI of the same signal. Only COND_TRUE (0x7F, or
+    the instruction set's PSM.COND_TRUE) is known; every other selector is
+    a STUB read from ext_flags (False by default), so a loop waiting on the
+    hardware does not end here unless the caller models that condition.
   - nap: no-op that consumes a "tick" (does not actually pause anything).
   - tkiph/tkiphs/tkipl/tkipls (TKIP crypto accelerator): NOT implemented.
     Executed as a no-op and counted in unimpl_count; with strict=True they
@@ -281,6 +281,7 @@ class PSM:
     measured on their hardware.
     """
     OFFSET0 = SPR_OFFSET0       # the SPR of off0, off1..off6 after it
+    COND_TRUE = COND_TRUE
 
     def __init__(self, prog: list[Instr], shm_size=0x4000):
         self.prog = prog
@@ -458,7 +459,7 @@ class PSM:
             return "HIGH", f"{m} width={a+1},pos={b}: testing bits [{b+a}:{b}] of op0 alone"
         if m in ("jext", "jnext"):
             imm = instr.extra['imm']
-            if (imm & 0x7F) == COND_TRUE:
+            if (imm & 0x7F) == self.COND_TRUE:
                 return "HIGH CONFIDENCE", f"{m} 0x{imm:02X}: COND_TRUE, always true"
             cond_true = self.ext_flags.get(imm & 0x7F, False)
             return "STUB", f"{m} 0x{imm:02X}: hardware flag not emulated, assuming {cond_true}"
@@ -567,7 +568,7 @@ def _jzx(psm, i):
 
 def _jext(psm, i):
     imm = i.extra['imm']
-    if (imm & 0x7F) == COND_TRUE:
+    if (imm & 0x7F) == psm.COND_TRUE:
         cond_true = True
     else:
         # bit 7 asks for an EOI of the same signal once it is tested
