@@ -34,9 +34,11 @@ of the address):
   0x120              MACCONTROL: PSM_RUN runs the PSM, PSM_JMP_0 restarts it
                      at 0; its high half is SPR 0x041.
   0x124/0x128/0x12C  MACCMD, GEN_IRQ_REASON (write 1 to clear), IRQ mask:
-                     SPR 0x047, 0x042/0x043, 0x044/0x045. The ucode clears
-                     MACCMD bits and raises IRQ bits by writing them, or
-                     those of the profile's irq_raise SPRs.
+                     SPR 0x047, 0x042/0x043, 0x044/0x045. The host sets
+                     MACCMD bits by writing them (wl 7.14 writes BG_NOISE
+                     alone over its beacons' valid bits), the ucode clears
+                     them and raises IRQ bits by writing them, or those of
+                     the profile's irq_raise SPRs.
   0x180/0x184        TSF; 0x188/0x18C beacon interval (us << 6) and first TBTT.
   0x400 + 2n         SPR n; the profile's host_regs act on host accesses.
   0x170..0x17C       XMITSTAT: the TX status FIFO (txe.StatusFifo), 0x170/0x174
@@ -533,7 +535,7 @@ class Chip:
                     self.spr_write(k, hr.after_write(part) if hr else part)
                     self.xmtfifo_bank(k, part)
         elif off == MACCMD:
-            self.spr_write(SPR_MAC_CMD, val)
+            self.host_maccmd_write(val)
         elif off == IRQ_REASON:
             for n, part in ((SPR_IRQ_LO, val), (SPR_IRQ_HI, val >> 16)):
                 self.m.spr[n] = self.m.spr.get(n, 0) & ~part & 0xFFFF
@@ -566,7 +568,7 @@ class Chip:
 
     def host_maccmd_write(self, val):
         self.poke()
-        self.spr_write(SPR_MAC_CMD, val)
+        self.spr_write(SPR_MAC_CMD, self.m.spr.get(SPR_MAC_CMD, 0) | val)
 
     def host_shm_write(self, word, val, words=1):
         self.poke()
