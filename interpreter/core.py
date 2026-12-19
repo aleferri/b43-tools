@@ -427,5 +427,17 @@ def for_corerev(corerev):
     raise ValueError(f"corerev {corerev}: no profile")
 
 
+# PSM instructions per microsecond, by revision: estimates. 30: an A-MPDU
+# member costs ucode30_mimo 75 instructions and 1.3 us here; on the RT-AC56U
+# (b43-next #54) 4.05 us members keep up and 3 us ones (106-byte TCP ACKs at
+# 300 Mb/s) do not, so 27 to 44. Its 180-byte members underflow too, at 5 us:
+# their DMA, not modelled, costs more than that.
+PSM_MHZ = {30: 35.0}
+
+
+def psm_mhz(corerev):
+    return PSM_MHZ.get(corerev, 8.0)
+
+
 def isa_of(corerev):
     return for_corerev(corerev).isa

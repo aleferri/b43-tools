@@ -237,7 +237,8 @@ The capture alone ends at the interface's up: wl's first MAC suspend after
 it waits on MI_MACSSPNDD, which a replay cannot give. The PSM runs at 8
 instructions per microsecond (`--psm-mhz`): wl sets HOSTF3 bit 12, which
 keeps the ucode's main loop from napping, and at 80 the interpreter cannot
-keep up.
+keep up. A revision with an estimate in `core.PSM_MHZ` starts from it
+instead: 35 on corerev 30, from the RT-AC56U's A-MPDU underflows.
 
 The TX status FIFO (`txe.StatusFifo`) is unbounded; `--txs-depth N` makes
 it a ring of N entries whose read and write positions are compared alone,

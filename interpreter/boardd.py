@@ -184,7 +184,8 @@ def make_board(args, fallback):
                                fallback.port_accesses("radio", read_flag))
     phy.source = radio.source = b.source
     chip = vchip.Chip([], core.for_corerev(args.corerev), {"phy": phy, "radio": radio},
-                      tx=TX_ENGINE, mhz=args.psm_mhz, phy_version=phy_ver,
+                      tx=TX_ENGINE, mhz=args.psm_mhz or core.psm_mhz(args.corerev),
+                      phy_version=phy_ver,
                       skip_time_waits=True, nap_us=NAP_US, access_us=args.access_us,
                       dma_fifos=DMA_FIFOS, event=b.event, radio_read_flag=read_flag)
     chip.macctl = first_read(fallback, args.d11_offset + MACCONTROL, 32)
@@ -252,10 +253,11 @@ def add_options(ap):
     ap.add_argument("--d11-efw", metavar="TRACE",
                     help="with --dump and --d11: the chip's own firmware's trace of its D11 "
                     "core (efw.py) answers the reads of that core no model answers")
-    ap.add_argument("--psm-mhz", type=float, default=8.0,
-                    help="PSM instructions per microsecond, a model (default 8: the "
-                    "ucode's main loop runs without a nap while the driver sets "
-                    "HOSTF3 bit 12, and at 80 the interpreter cannot keep up)")
+    ap.add_argument("--psm-mhz", type=float,
+                    help="PSM instructions per microsecond, a model (default the "
+                    "revision's estimate, core.PSM_MHZ, else 8: the ucode's main loop "
+                    "runs without a nap while the driver sets HOSTF3 bit 12, and at 80 "
+                    "the interpreter cannot keep up)")
     ap.add_argument("--access-us", type=float, default=0.5,
                     help="time an access to the D11 takes, in microseconds (default 0.5)")
     ap.add_argument("--txs-depth", type=int, metavar="N",

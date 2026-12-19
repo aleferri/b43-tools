@@ -58,6 +58,7 @@ import sys
 import backplane
 import boardd
 import bpdump
+import core
 import d11dma65
 import efw
 import efwpsm
@@ -264,7 +265,7 @@ def main():
     if args.efw:
         if args.psm:
             b.cores[d11_base] = efwpsm.Core(args.efw, args.psm, event=b.event,
-                                            psm_mhz=args.psm_mhz)
+                                            psm_mhz=args.psm_mhz or core.psm_mhz(args.psm))
             b.cores[backplane.wrapper(args.chip, d11_base)].on_reset = b.cores[d11_base].reset
         else:
             b.cores[d11_base] = efw.Core(args.efw)
