@@ -203,7 +203,8 @@ def air_us(plcp, phy_ctl):
         streams = mcs // 8 + 1
         pre = 20 + 8 + 4 + 4 * HT_LTFS[streams]
         symbols = -(-(22 + 8 * length) // ht_bits(plcp))
-        return pre, pre + (symbols * 18 + 4) // 5 if plcp[3] & HTSIG2_SGI else pre + 4 * symbols
+        # short GI symbols of 3.6 us, the PPDU to the 4 us boundary after them
+        return pre, pre + 4 * -(-(symbols * 9) // 10) if plcp[3] & HTSIG2_SGI else pre + 4 * symbols
     return None
 
 
