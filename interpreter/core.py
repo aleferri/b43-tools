@@ -36,6 +36,7 @@ from dataclasses import dataclass, replace
 import psm5
 import psm15
 import psm64
+import psm130
 
 
 @dataclass(frozen=True)
@@ -213,6 +214,7 @@ class Core:
     rx_brc: int = 0         # the condition register's SPR_BRC bit a frame on the air holds
     rx_next_len: bool = False   # SPR 0x02B a frame's length from its PLCP, as an A-MPDU member's
     rx_ra_cond: int = None  # the condition a frame whose RA is a SELF row of the AMT holds
+    irq_raise: tuple = ()   # (SPR a ucode write raises IRQ bits through, the IRQ SPR)
     assumed: bool = False
 
 
@@ -232,6 +234,11 @@ CMD64 = BusCommand(read=0xC000, write=0xA000, busy=0x8000, addr_mask=0x1FFF)
 PHY64 = IndirectBus("phy", 0x02F, (0x019,), CMD64)
 RADIO64 = IndirectBus("radio", 0x034, (0x031,), CMD64)
 PHY_GO = IndirectBus("phy", 0x018, (0x019,), CMD_GO)
+# Corerev 130's, with the same instruction: SPR 0x0C2 for the PHY (data SPR
+# 0x0C1) and 0x0C5 for the radio (data 0x0C4), the main ucode's routines at
+# 0x00AF..0x00B8 and 0x1C87..0x1C91 (register in r33 or r0, data r34 or r1).
+PHY130 = IndirectBus("phy", 0x0C2, (0x0C1,), CMD64)
+RADIO130 = IndirectBus("radio", 0x0C5, (0x0C4,), CMD64)
 # From corerev 24 (STATUS.md).
 RADIO = IndirectBus("radio", 0x030, (0x031,), CMD_D11)
 # Template RAM from corerev 40, d11.h's XmtTemplatePtr and XmtTemplateDataLo/Hi:
@@ -247,6 +254,20 @@ FOUR_WIRE = FourWire(addr=0x00B, data=0x00D)
 RXE_SUSPEND = SprSelfClear(spr=0x004, bits=0x0004)
 # brcmsmac's psm_corectlsts: the arch15 ucode sets bit 5, waits for bit 13.
 CORECTL = SprFollow(spr=0x078, request=0x0020, ack=0x2000)
+# The same in SPR 0x1F4 on corerev 130 (0x1B3E..0x1B3F, before the boot
+# writes UCODEREV).
+CORECTL130 = SprFollow(spr=0x1F4, request=0x0020, ack=0x2000)
+# Corerev 130's boot writes odd values to SPR 0x400, with SPRs 0x401..0x404,
+# 0x488 and 0x48D..0x48E set before, and waits for bit 0 to clear
+# (0x1B52..0x1B6A). Answered at once: a model.
+GO_400 = SprSelfClear(spr=0x400, bits=0x0001)
+# Corerev 130's ucode never writes SPR 0x042/0x043; it writes single bits to
+# 0x1C2 and 0x1C3, 0x0001 after setting M_UCODE_DBGST to 3, suspended
+# (0x1A4E..0x1A4F).
+IRQ_RAISE130 = ((0x1C2, 0x042), (0x1C3, 0x043))
+# Enabled at 0x1C: the main loop takes the suspend path (0x1A30) without it
+# (0x00A9), which waits for it, or 0x19, to resume (0x1A56..0x1A58).
+MACCTL_CONDS130 = ((0x1C, 0x00000001),)
 
 # Up to corerev 39, SPR 0x1E0: every command the ucode writes has bit 15 set
 # (0x01xx, 0x11xx, 0x83xx, 0x87xx), and after COND_RX_CRYPTBUSY it copies bit
@@ -338,6 +359,15 @@ _PROFILES = (
                      macctl_conds=MACCTL_CONDS64, cond_map=COND_MAP64,
                      w1c_sprs=(0x08E,), rx_brc=RX_BRC64, rx_next_len=True,
                      rx_ra_cond=RX_RA_COND64)),
+    # corerev 65's but for the instruction set, the buses, the handshakes,
+    # the IRQs and the enable's condition: nothing else of it read yet
+    ((128, None), Core(corerev=130, isa=psm130, buses=(PHY130, RADIO130, TEMPLATE40),
+                       handshakes=(CORECTL130, ADDR_CMD, GO_400), tx_go=TX_SERIAL,
+                       read_from=(), crypto=CRYPTO40,
+                       host_regs=(XMTFIFOCMD_BUSY, AGGFIFODATA0_GO),
+                       macctl_conds=MACCTL_CONDS130, cond_map=COND_MAP64,
+                       w1c_sprs=(0x08E,), rx_brc=RX_BRC64, rx_next_len=True,
+                       rx_ra_cond=RX_RA_COND64, irq_raise=IRQ_RAISE130)),
 )
 
 

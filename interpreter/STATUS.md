@@ -230,8 +230,18 @@ RAX50v2's wl's uploads) are a wider instruction set, decoded by psm130.py:
 registers at SPR 0x220 and COND_TRUE at 0x5F. `psm130.py
 ucode_mu130_1.fw` from PC 0 runs 24597 instructions with no unknown one: it
 clears shared memory 0x0000-0x1FFF and halts at its first bus instruction,
-to SPR 0x0C2 after waiting on its bit 15. No core.py profile: the buses,
-conditions and handshakes are not read yet.
+to SPR 0x0C2 after waiting on its bit 15.
+
+core.py's profile from corerev 128 is corerev 65's with psm130.py, the PHY
+and radio buses at SPR 0x0C2 and 0x0C5 (data 0x0C1 and 0x0C4), the core
+control's handshake in SPR 0x1F4, a go bit in SPR 0x400, the IRQs raised
+through SPR 0x1C2/0x1C3 and the enable at condition 0x1C. Uploaded through
+object space 0 and run, the ucode writes UCODEREV 0x067B.0x0149, raises
+IRQ 0x1 with M_UCODE_DBGST 3 and, enabled, goes to its main loop with
+M_UCODE_DBGST 2. The RAX50v2's wl (17.10.188.6401) under QEMU, its D11 the
+virtual chip (`boardd.py --window 0x84000000 --d11 0x84001000 --corerev
+130`) and the rest the capture, attaches and comes up. The PSMx, its
+ucode in object space 8, is not modelled.
 
 Hardware read from the ucode
 ----------------------------
@@ -308,5 +318,5 @@ Not modelled, or not known
 - arch5: nothing measured on hardware.
 - Revisions other than 5, 11, 16, 22, 24, 26, 29, 30, 40, 42, 49: profile of
   their generation, reported as assumed. Corerev 4 and earlier: no
-  instruction set; 128 and later: an instruction set (psm130.py), no
-  profile.
+  instruction set; 128 and later: corerev 130's profile, reported as
+  assumed.

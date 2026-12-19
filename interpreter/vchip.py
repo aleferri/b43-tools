@@ -35,7 +35,8 @@ of the address):
                      at 0; its high half is SPR 0x041.
   0x124/0x128/0x12C  MACCMD, GEN_IRQ_REASON (write 1 to clear), IRQ mask:
                      SPR 0x047, 0x042/0x043, 0x044/0x045. The ucode clears
-                     MACCMD bits and raises IRQ bits by writing them.
+                     MACCMD bits and raises IRQ bits by writing them, or
+                     those of the profile's irq_raise SPRs.
   0x180/0x184        TSF; 0x188/0x18C beacon interval (us << 6) and first TBTT.
   0x400 + 2n         SPR n; the profile's host_regs act on host accesses.
   0x170..0x17C       XMITSTAT: the TX status FIFO (txe.StatusFifo), 0x170/0x174
@@ -301,6 +302,7 @@ class Chip:
         self.m.buses = hw.buses
         self.cond_out = dict(hw.cond_map)       # the model's conditions as the ucode tests them
         self.cond_in = {u: c for c, u in hw.cond_map}
+        self.irq_raise = dict(hw.irq_raise)
         self.m.stall_threshold = float("inf")
         self.m.observer = self.observe
         self.m.on_eoi = self.eoi
@@ -1000,6 +1002,8 @@ class Chip:
             final = old & ~new
         elif kind == "spr" and n in (SPR_IRQ_LO, SPR_IRQ_HI):
             final = old | new
+        elif kind == "spr" and n in self.irq_raise:
+            self.m.store(("spr", self.irq_raise[n]), new)
         if final != new:
             self.m.spr[n] = final
         if self.tx and kind == "spr":
