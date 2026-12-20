@@ -237,7 +237,13 @@ From corerev 40 the ucode needs more:
     EOF, an S-MPDU, which wants an ACK. `RxFrame.eof` False and True give
     those two; None keeps the model's 0x8000 of a frame that is not an A-MPDU.
   - SPR 0x290 bit 0: without it a push reaches no RX DMA ring (RT-AC56U);
-    ucode42 sets it (0x0D03).
+    ucode42 sets it (0x0D03). wl 7.14's ucode (0x03A0/0x2716, corerev 42)
+    disagrees: on the R7000 in Revèrbd it reads SPR 0x290 after the address
+    lookup of every frame and writes it back with bit 0 clear, also when it
+    read 1, and the frame is then pushed; on the router that wl delivers its
+    frames. So the gate holds every frame of that ucode back from the host.
+    It stays as 784.2 showed it until a read of MMIO 0x920 on the chip under
+    wl 7.14 says what the register does.
   - SPR 0x293 counts the PLCPs: ucode42 puts its bits 0..5 in bits 10..15
     of RX header word 9 (0x0A3F), bits that grow from frame to frame on the
     routers.
@@ -1004,6 +1010,8 @@ class RxEngine:
     def deliver(self, hdr, pad):
         c = self.chip
         size = len(hdr) + len(self.frame.data)
+        # The gate is 784.2's (the docstring's SPR 0x290); wl 7.14's ucode
+        # clears bit 0 before every push, so under it nothing passes here.
         if c.hw.rx_dma_gate and not c.m.spr.get(SPR_RXE_DMA40, 0) & DMA40_ON:
             self.log.append((c.clock, "push, no RX DMA: SPR 0x290 bit 0 clear"))
         else:

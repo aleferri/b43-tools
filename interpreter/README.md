@@ -335,6 +335,11 @@ where the PLCP gives it).
 On corerev 40 and 42, the TX engine model starts a frame when the ucode writes
 SPR 0x320 (SPR_TX_Serial_Control) with bit 15 set: 0x8001 when it sends a
 queued frame, 0x8000 when it sends the beacon (0x0462 on the 0x310 build).
+The frames handed over last go on the air then (`sent`), with the PLCP of
+their TX header's first rate block; the beacon from the template whose valid
+bit the ucode cleared last, at the bases and lengths the drivers write
+(`txe.py`'s BCN40_BASES; which template and which bytes are not read from a
+chip). TX_POWER and TX_DONE come after each one's air time.
 Up to corerev 30 it starts one on 0x0826 in SPR_TXE0_SELECT, TX_Count bytes
 of template RAM; other values written there are not modelled.
 
