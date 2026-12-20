@@ -375,7 +375,8 @@ class Chip:
         self.txe = (txe.TxEngine if hw.corerev < 40 else
                     txe.TxEngine40 if hw.corerev < 64 else txe.TxEngine65)(self)
         self.watched |= set(self.txe.WATCHED)
-        self.watched |= {rxe.SPR_RXE_FIFOCTL1, rxe.SPR_RXE_LOOKUP40, rxe.SPR_RXE_MARK}
+        self.watched |= {rxe.SPR_RXE_FIFOCTL1, rxe.SPR_RXE_LOOKUP40, rxe.SPR_RXE_MARK,
+                         rxe.SPR_RXE_DMA40}
         self.crypto = None              # crypto.CryptoEngine, opt-in: enable_crypto()
         self.rxba = rxe.BlockAckRecord(self.rxe, hw.rx_ba_sprs) if hw.rx_ba_sprs else None
         self.access_us = access_us
@@ -1039,6 +1040,8 @@ class Chip:
                 self.rxe.fifoctl1_written(old, new)
             elif n == rxe.SPR_RXE_MARK:
                 self.rxe.mark_written()
+            elif n == rxe.SPR_RXE_DMA40:
+                self.rxe.dma40_armed |= bool(new & rxe.DMA40_ON)
             elif n in self.txe.WATCHED:
                 self.txe.writes.append((n, new))
         if self.crypto is not None and kind == "spr" and n in self.crypto.watched:

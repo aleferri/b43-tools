@@ -763,6 +763,19 @@ BCN40_BASES_DEFAULT = (0x0200, 0x0480)
 BCN40_HDR, BCN40_PLCP_OFDM, BCN40_PLCP_CCK = 12, 3, 6
 SHM_BCN40_LEN = (0x18 >> 1, 0x1A >> 1)
 SPR_MAC_CMD40 = 0x047           # MACCMD: bits 0 and 1 the beacon templates' valid bits
+# SPR 0x150..0x157 (MMIO 0x6A0..0x6AE): wl 7.14's ucode (0x03A0/0x2716)
+# writes 0x151 = 0, 0x152 = 0, 0x153 = 0x8000 and 0x150 = 2 when a frame is
+# queued, then polls 0x150 on every pass of its main loop. On the RT-AC56U's
+# BCM4352 under that ucode the host reads them unchanging through two 20 s
+# watches and 39 matrix passes while frames went out and a station
+# associated: 0x150 0, 0x151 0x82D5, 0x152 0x000F, 0x153 0, 0x155 0x001F,
+# 0x156 0x05AA, 0x157 0x82D5 (0x154 holds what wl writes, 0x05DC). So a
+# write of 0x150 completes before the host's next read (~11 us there) and
+# the others read as the chip does whatever is written to them: a model
+# of what the host sees, not of what they do
+SPR_TXE40_CMD150 = 0x150
+TXE40_REGS150 = {0x151: 0x82D5, 0x152: 0x000F, 0x153: 0x0000, 0x155: 0x001F,
+                 0x156: 0x05AA, 0x157: 0x82D5}
 
 
 @dataclass(frozen=True)
@@ -842,7 +855,9 @@ class TxEngine40(TxEngine):
       (b43-next#18), so the chip does not hold them."""
 
     TXS_REGS = XMITSTAT40_REGS
-    WATCHED = WATCHED40 + (SPR_MAC_CMD40,)
+    WATCHED = WATCHED40 + (SPR_MAC_CMD40, SPR_TXE40_CMD150, *TXE40_REGS150)
+    REGS150 = TXE40_REGS150         # SPR 0x151..0x157 as the host reads them
+    SEND_CLEARS = TXE40_GO          # SPR 0x320's bits the engine clears when it takes a send
     AQM = AQM40
     BMC = SPR_TXE40_FIFO            # BMCCmd, the SPR whose bits read clear when done
 
@@ -867,6 +882,7 @@ class TxEngine40(TxEngine):
         self.mpdus_sent = 0         # and those of them sent
         self.mpdu_launched = False  # the last SPR 0x320 write started an MPDU (launch())
         self.bcn_taken = 0          # the beacon template whose valid bit the ucode cleared last
+        chip.m.spr.update(self.REGS150)
 
     def contend(self):
         """AIFS, then COND_TX_NOW for the frame handed over."""
@@ -895,6 +911,8 @@ class TxEngine40(TxEngine):
         c = self.chip
         spr = c.m.spr
         if n == SPR_TXE40_SEND:
+            # the host never reads bit 15 set on the BCM4352 (wl 7.14): taken at once
+            spr[n] = value & ~self.SEND_CLEARS
             q = self.fifos[self.cur] if self.cur is not None else None
             # from the end of the last MPDU of the PPDU
             if value == TXE40_SEND_FRAME and q:
@@ -907,6 +925,12 @@ class TxEngine40(TxEngine):
                     and len(q[0]) > AC_TXH_LEN + 4 \
                     and not q[0][AC_TXH_LEN + 4] & 1 and c.mhz:
                 self.ack_wait()
+            return
+        if n == SPR_TXE40_CMD150:
+            spr[n] = 0
+            return
+        if n in self.REGS150:
+            spr[n] = self.REGS150[n]
             return
         if n == SPR_MAC_CMD40:
             # the ucode clears a beacon template's valid bit when it takes it,
@@ -1127,12 +1151,16 @@ class TxEngine40(TxEngine):
         the template's header, its FCS appended, up to the length in shared
         memory; COND_TX_POWER and COND_TX_DONE after its air time, no
         response. False with no length there.
-        TODO: which template and which bytes 0x320 = 0x8000 sends are not
-        read from a chip: no capture holds them, and wl 7.14's ucode never
-        writes 0x8000 in Revèrbd (its TBTT raises the interrupt only). The
-        bases, the header and the lengths are what the drivers write
-        (BCN40_BASES); which of the two is the one whose valid bit the ucode
-        cleared last is a hypothesis."""
+        On the RT-AC56U's BCM4352 under wl 7.14 the host never reads SPR
+        0x320 with bit 15 set; its bit 0, set between beacons (0x8001's), is
+        clear again 14 to 35 us after a TBTT, as 0x8000 would leave it: the
+        beacon goes at the TBTT. With the model's SPR 0x150 block and RX gate
+        (TXE40_REGS150, rxe.py's SPR 0x290) wl 7.14's ucode writes 0x8000 25
+        us after each TBTT in Revèrbd's R7000.
+        TODO: which template and which bytes 0x8000 sends are not read from
+        a chip. The bases, the header and the lengths are what the drivers
+        write (BCN40_BASES); which of the two is the one whose valid bit the
+        ucode cleared last is a hypothesis."""
         c = self.chip
         bases = BCN40_BASES.get(c.m.shm[0], BCN40_BASES_DEFAULT)
         total = c.m.shm[SHM_BCN40_LEN[self.bcn_taken]]
@@ -1395,6 +1423,8 @@ class TxEngine65(TxEngine40):
     like TxEngine40's."""
 
     WATCHED = WATCHED65
+    REGS150 = {}
+    SEND_CLEARS = 0
     AQM = AQM65
     BMC = None
 
