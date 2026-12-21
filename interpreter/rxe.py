@@ -59,13 +59,10 @@ b43_plcp_hdr6), then the MPDU with its FCS. From rx_frame(), in chip time:
               bytes came without it (0x07CD), a hypothesis; 784.2 tests it
               only to leave its medium busy count alone (0x0F3A).
   then        the bytes arrive at an even rate and reach the RX buffer
-              COPY_LAG_US later; SPR_RXE_FRAMELEN counts the ones there (on
-              corerev 30 up to 2 short of the frame: the RX header length
-              the ucode takes from it at the push is 2 short of the PLCP's on
-              the RT-AC56U; that the last 2 bytes are never counted is a
-              hypothesis, `framelen_short`: wl 7.14's ucode30_mimo puts
-              FRAMELEN in the RX header as it is, and wl drops the frame
-              2 short), and
+              COPY_LAG_US later; SPR_RXE_FRAMELEN counts the ones there, to
+              the frame's last, FCS included (ucode30_mimo puts it in the RX
+              header as it is, plus the padding: 832.122, 832.127 and wl
+              7.14's take bytes off only for the pieces of an A-MSDU), and
               the first SPR_RXE_COPY_LEN of them are in shared memory from
               word SPR_RXE_COPY_OFFSET, from the next word on the core
               revisions of copy_lead(). The lag: the HT ucode clears the first two
@@ -322,7 +319,6 @@ FIFOCTL1_SET40, FIFOCTL1_TAKEN40, FIFOCTL1_HELD40 = 0x0800, 0x20D0, 0x0404
 DROP40_CLEAR_US = 20.0
 RX_BUFFER_CHIP = {30: 383, 42: 1020}   # corerev: bytes a held frame is cut at on the RT-AC56U
 SPR_RXE_DMA40, DMA40_ON = 0x290, 0x0001
-FRAMELEN_SHORT = {30: 2}        # corerev: bytes SPR_RXE_FRAMELEN never counts
 STATUS_COPIED, STATUS_PLCP, STATUS_DATA = 0x4000, 0x1000, 0x2000
 ENCODING_OFDM = 0x2000
 ENCODING_AMPDU = 0x0200         # before corerev 40
@@ -502,7 +498,6 @@ class RxEngine:
         self.log = []               # (clock, event)
         self.ended = None           # clock the last frame ended on the air
         self.rx_buffer = None       # bytes a frame not streaming is cut at; None: no limit
-        self.framelen_short = FRAMELEN_SHORT.get(chip.hw.corerev, 0)    # bytes FRAMELEN never counts
         self.phy143_chip = False    # corerev 40+: PHY 0x143 as the BCM4352 reads at the PLCP; False: sub-bands only
         self.restart40 = False      # corerev 40+: FIFOCTL1 bit 6 written mid-frame restarts the copy (the chip)
         self.next40_mark = False    # corerev 40+: a mark write in an A-MPDU member makes SPR 0x02B read 0x8000
@@ -656,7 +651,7 @@ class RxEngine:
             d = self.dropped_on_air
             n = len(d.data)
             held = self.arrived(c.clock - self._clock(COPY_LAG_US), d)
-            c.m.spr[SPR_RXE_FRAMELEN] = min(held, n - self.framelen_short) - self.lost
+            c.m.spr[SPR_RXE_FRAMELEN] = held - self.lost
             if held == n:
                 self.dropped_on_air = None
         if self.frame is None and not self.queue:
@@ -736,8 +731,8 @@ class RxEngine:
         if self.hold_until is not None and c.clock < self.hold_until:
             held = 2
         self.held = held
-        framelen = min(held if self.cut is None or self.hold_until is not None and c.clock < self.hold_until
-                       else self.cut, n - self.framelen_short) - self.lost
+        framelen = (held if self.cut is None or self.hold_until is not None and c.clock < self.hold_until
+                    else self.cut) - self.lost
         if framelen != spr.get(SPR_RXE_FRAMELEN):
             spr[SPR_RXE_FRAMELEN] = framelen
             for k in c.hw.rx_len_sprs:

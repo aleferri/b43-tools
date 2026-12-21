@@ -192,8 +192,6 @@ def make_board(args, fallback):
     if args.chip is not None:
         b.cores[backplane.wrapper(args.chip, args.d11)].on_reset = \
             lambda: setattr(chip, "macctl", MACCONTROL_RESET)
-    if args.framelen_short is not None:
-        chip.rxe.framelen_short = args.framelen_short
     chip.txe.txs.depth = args.txs_depth
     if args.txs_hold:
         if args.corerev < 40:
@@ -269,9 +267,6 @@ def add_options(ap):
     ap.add_argument("--txs-hold", type=lambda x: int(x, 0), default=0, metavar="BITS",
                     help="corerev 40+: the BMCCmd commands that wait while the TX status "
                     "FIFO is full, a hypothesis (0x100 Consume, 0x200 Aggregate)")
-    ap.add_argument("--framelen-short", type=int, metavar="N",
-                    help="bytes of a frame SPR_RXE_FRAMELEN never counts (rxe.py; default "
-                    "rxe.FRAMELEN_SHORT's for the core revision)")
     ap.add_argument("--station", type=int, metavar="MARK",
                     help="with --d11: a station (station.py) joins the AP and uploads, "
                     "from init.c's step mark MARK on")
