@@ -246,6 +246,7 @@ class Core:
     rx_end_level: bool = False  # COND_RX_COMPLETE falls with the frame's push or drop
     irq_raise: tuple = ()   # (SPR a ucode write raises IRQ bits through, the IRQ SPR)
     gpt1_cond: int = None   # the condition GPT1's expiry raises, SPR_TXE0_STATUS bit 0 with it
+    tx_ctl_ends: bool = False   # SPR_TXE0_CTL bit 0 clears after a frame, none queued
     assumed: bool = False
 
 
@@ -363,8 +364,10 @@ CORE24 = Core(corerev=24, isa=psm15, buses=(PHY_D11, RADIO),
 # bit 2): at the TBTT it EOIs 0x0C and arms GPT1 with SHM 0x329 us
 # (0x00BD..0x00C6), sends the beacons with 0x0C raised, a test it reaches only
 # with SPR_TXE0_STATUS bit 0 set (0x01D9, 0x01F1), and EOIs it after the last
-# (0x03BF). Bit 0 always set would keep its main loop from ever napping.
-CORE30 = replace(CORE24, gpt1_cond=0x0C)
+# (0x03BF). Bit 0 always set would keep its main loop from ever napping. It
+# leaves SPR_TXE0_CTL bit 0 set after a beacon and sets up no other frame while
+# it is (0x00D0): tx_ctl_ends, a hypothesis too.
+CORE30 = replace(CORE24, gpt1_cond=0x0C, tx_ctl_ends=True)
 
 # The received frame starts a word into the RX copy: each ucode's off1 at its
 # main loop against the initvals' SPR_RXE_COPY_OFFSET, 832.127: +1 on 26, 29,
