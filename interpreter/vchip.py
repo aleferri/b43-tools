@@ -814,7 +814,10 @@ class Chip:
             self.m.spr[SPR_TSF_WORD0 + i] = t >> 16 * i & 0xFFFF
 
     def eoi(self, sel):
-        self.events.discard(self.cond_in.get(sel, sel))
+        cond = self.cond_in.get(sel, sel)
+        self.events.discard(cond)
+        if cond == self.hw.gpt1_cond and self.txe is not None:
+            self.txe.publish()
 
     def sifs_us(self):
         """SIFS on the channel the host set: B43_SHM_SH_CHAN, the chanspec
@@ -1171,6 +1174,10 @@ class Chip:
         spr[cntlo] = spr[cnthi] = 0
         self.gpt_due[i] = None
         self.napping = False
+        if i == 1 and self.hw.gpt1_cond is not None:
+            self.events.add(self.hw.gpt1_cond)
+            if self.txe is not None:
+                self.txe.publish()
 
     def gpt_publish(self):
         """CNT as the ticks left of each armed timer."""

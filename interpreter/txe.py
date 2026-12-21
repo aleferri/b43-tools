@@ -23,7 +23,7 @@ FIFO: the TX header in the firmware's format, then the frame.
                  SPR_TXE0_FIFO_RDY while the FIFO is not empty, and bit 0 of
                  SPR_TXE0_STATUS while any is: the ucode picks a FIFO to send
                  from only with it set (ucode30_mimo 0x01CC, ucode11 0x017B),
-                 a hypothesis.
+                 a hypothesis. The profile's gpt1_cond sets it too.
   FIFO_CMD       bit 14 (COPY) makes FIFO (bits 8..10) the one the engine
                  reads, from the start of its first frame; bit 13 (TXDONE)
                  takes that frame off the FIFO.
@@ -391,7 +391,7 @@ class TxEngine:
                 rdy |= 1 << n
         spr[SPR_TXE0_FIFO_RDY] = spr.get(SPR_TXE0_FIFO_RDY, 0) & ~0xFF | rdy
         spr[SPR_TXE0_STATUS] = spr.get(SPR_TXE0_STATUS, 0) & ~TXE0_STATUS_FRAME | \
-            (TXE0_STATUS_FRAME if rdy else 0)
+            (TXE0_STATUS_FRAME if rdy or self.chip.hw.gpt1_cond in self.chip.events else 0)
         spr[SPR_TXE0_FRAME_CNT] = len(self.fifos[self.cur]) if self.cur is not None else 0
 
     # ---- time ----

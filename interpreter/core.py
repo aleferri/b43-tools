@@ -245,6 +245,7 @@ class Core:
     rx_fcs_held: bool = False   # an A-MPDU member's FCS verdict holds to the next one's end
     rx_end_level: bool = False  # COND_RX_COMPLETE falls with the frame's push or drop
     irq_raise: tuple = ()   # (SPR a ucode write raises IRQ bits through, the IRQ SPR)
+    gpt1_cond: int = None   # the condition GPT1's expiry raises, SPR_TXE0_STATUS bit 0 with it
     assumed: bool = False
 
 
@@ -358,6 +359,12 @@ CORE24 = Core(corerev=24, isa=psm15, buses=(PHY_D11, RADIO),
                            BP_READ),
                tx_go=TX_TEMPLATE, read_from=(24, 25, 26, 27, 29, 30, 32, 33, 34),
                crypto=CRYPTO, host_regs=(XMTFIFOCMD_RESET,))
+# A hypothesis, from wl 5.100.96's ucode 641.2 with a beacon per BSS (HOSTF1
+# bit 2): at the TBTT it EOIs 0x0C and arms GPT1 with SHM 0x329 us
+# (0x00BD..0x00C6), sends the beacons with 0x0C raised, a test it reaches only
+# with SPR_TXE0_STATUS bit 0 set (0x01D9, 0x01F1), and EOIs it after the last
+# (0x03BF). Bit 0 always set would keep its main loop from ever napping.
+CORE30 = replace(CORE24, gpt1_cond=0x0C)
 
 # The received frame starts a word into the RX copy: each ucode's off1 at its
 # main loop against the initvals' SPR_RXE_COPY_OFFSET, 832.127: +1 on 26, 29,
@@ -375,7 +382,9 @@ _PROFILES = (
                     read_from=(15, 16, 17, 19, 20, 21, 22), crypto=CRYPTO,
                     four_wire=FOUR_WIRE, host_regs=(XMTFIFOCMD_RESET,))),
     ((24, 25), replace(CORE24, crypto=CRYPTO24)),
-    ((26, 39), CORE24),
+    ((26, 29), CORE24),
+    ((30, 30), CORE30),
+    ((31, 39), CORE24),
     ((40, 63), Core(corerev=42, isa=psm15, buses=(PHY_GO, RADIO, TEMPLATE40),
                     handshakes=(CORECTL, ADDR_CMD), tx_go=TX_SERIAL,
                     read_from=(40, 41, 42, 43, 46, 49), crypto=CRYPTO40,
