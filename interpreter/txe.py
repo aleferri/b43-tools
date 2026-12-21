@@ -746,6 +746,36 @@ TXE40_AUX_MODE, TXE40_AUX_BLOCK = 0x00E0, 0x00C0  # 0x0060 from the initvals sen
 TXE40_CTL_QUEUED = 0x0C01      # TXE0_CTL bits of a queued frame's contention (0x4C1D)
 WATCHED40 = (SPR_TXE0_CTL, SPR_TXE40_FIFO, SPR_TXE40_CMD, SPR_TXSTAT40_CMD, SPR_TXSTAT40_DATA, SPR_TXE40_SEND,
              SPR_TXE40_LENCALC)
+# A frame's PLCP as the PHY sends it: the TX header's first rate block's (its
+# b43_txhdr_ac rate[0].plcp, 6 bytes at 30), a hypothesis: which block the
+# engine takes at a retry or fallback is not known. wl 7.14 fills it as
+# b43-next does: its auth response on the R7000 (Revèrbd, a 169-byte FIFO 3
+# frame) carries the CCK PLCP of its 45 bytes at 1 Mb/s there.
+TXH40_PLCP = 30
+# The beacon templates in template RAM (b43-next main.c's b43_tpl_layout_ac_*,
+# from what each driver writes): 12 header bytes, the PLCP at byte 3 (OFDM) or
+# 6 (CCK), then the frame; their total length in SHM bytes 0x18 and 0x1A
+# (B43_SHM_SH_BTL0/1). wl 7.14 writes 0x200 and 0x480 and their lengths there
+# on the R7000 (Revèrbd), as b43-next's 832/928 layout has them; 784.2's are
+# at 0xD8 and 0x2D8. By the ucode's major revision, SHM word 0.
+BCN40_BASES = {784: (0x00D8, 0x02D8)}
+BCN40_BASES_DEFAULT = (0x0200, 0x0480)
+BCN40_HDR, BCN40_PLCP_OFDM, BCN40_PLCP_CCK = 12, 3, 6
+SHM_BCN40_LEN = (0x18 >> 1, 0x1A >> 1)
+SPR_MAC_CMD40 = 0x047           # MACCMD: bits 0 and 1 the beacon templates' valid bits
+# SPR 0x150..0x157 (MMIO 0x6A0..0x6AE): wl 7.14's ucode (0x03A0/0x2716)
+# writes 0x151 = 0, 0x152 = 0, 0x153 = 0x8000 and 0x150 = 2 when a frame is
+# queued, then polls 0x150 on every pass of its main loop. On the RT-AC56U's
+# BCM4352 under that ucode the host reads them unchanging through two 20 s
+# watches and 39 matrix passes while frames went out and a station
+# associated: 0x150 0, 0x151 0x82D5, 0x152 0x000F, 0x153 0, 0x155 0x001F,
+# 0x156 0x05AA, 0x157 0x82D5 (0x154 holds what wl writes, 0x05DC). So a
+# write of 0x150 completes before the host's next read (~11 us there) and
+# the others read as the chip does whatever is written to them: a model
+# of what the host sees, not of what they do
+SPR_TXE40_CMD150 = 0x150
+TXE40_REGS150 = {0x151: 0x82D5, 0x152: 0x000F, 0x153: 0x0000, 0x155: 0x001F,
+                 0x156: 0x05AA, 0x157: 0x82D5}
 
 
 @dataclass(frozen=True)
@@ -791,7 +821,11 @@ class TxEngine40(TxEngine):
       (0x4001) and not with TXE_AUX bits 5..7 at corerev 30's 0x00C0, which
       blocks TX on the RT-AC56U where the initvals' 0x0060 sends; at which
       step the hardware stops is not known. The ucode starts each MPDU with
-      SPR 0x320 = 0x8001 (vchip's TX_SERIAL raises TX_POWER and TX_DONE),
+      SPR 0x320 = 0x8001 (vchip's TX_SERIAL), the frames handed over last
+      going on the air at the first (launch_mpdu(): sent, the PLCP of their
+      TX header's first rate block, TX_POWER and TX_DONE after each MPDU's
+      end), and the beacon with 0x8000 alone (launch_beacon(): from a
+      beacon template, a TODO for which one),
       for a VHT PPDU or an A-MPDU after a write of SPR 0x0B8, which the
       hardware leaves as written (the ucode tests its bits 0 and 3,
       0x04CA, 0x05FA). A unicast frame with no PLCP received
@@ -821,7 +855,9 @@ class TxEngine40(TxEngine):
       (b43-next#18), so the chip does not hold them."""
 
     TXS_REGS = XMITSTAT40_REGS
-    WATCHED = WATCHED40
+    WATCHED = WATCHED40 + (SPR_MAC_CMD40, SPR_TXE40_CMD150, *TXE40_REGS150)
+    REGS150 = TXE40_REGS150         # SPR 0x151..0x157 as the host reads them
+    SEND_CLEARS = TXE40_GO          # SPR 0x320's bits the engine clears when it takes a send
     AQM = AQM40
     BMC = SPR_TXE40_FIFO            # BMCCmd, the SPR whose bits read clear when done
 
@@ -840,6 +876,13 @@ class TxEngine40(TxEngine):
         self.txs.on_read = self.txs_read
         self.bmc_hold = 0           # BMCCmd bits whose commands wait while self.txs is full
         self.bmc_held = []          # those commands waiting
+        self.on_ppdu, self.on_ppdu_phy = None, None   # the PPDU going out, its PHY control word
+        self.ppdu_start = None      # the clock it goes on the air
+        self.agg_mpdus = 0          # the MPDUs of the last hand-over
+        self.mpdus_sent = 0         # and those of them sent
+        self.mpdu_launched = False  # the last SPR 0x320 write started an MPDU (launch())
+        self.bcn_taken = 0          # the beacon template whose valid bit the ucode cleared last
+        chip.m.spr.update(self.REGS150)
 
     def contend(self):
         """AIFS, then COND_TX_NOW for the frame handed over."""
@@ -868,14 +911,32 @@ class TxEngine40(TxEngine):
         c = self.chip
         spr = c.m.spr
         if n == SPR_TXE40_SEND:
+            # the host never reads bit 15 set on the BCM4352 (wl 7.14): taken at once
+            spr[n] = value & ~self.SEND_CLEARS
             q = self.fifos[self.cur] if self.cur is not None else None
             # from the end of the last MPDU of the PPDU
             if value == TXE40_SEND_FRAME and q:
                 self.log.append((c.clock, f"FIFO {self.cur} -> PHY, WM0 {spr.get(SPR_TXE0_WM0, 0):#06x}"))
+            if self.mpdu_launched:
+                # launch() put the MPDU on the air and timed its response
+                self.mpdu_launched = False
+                return
             if value == TXE40_SEND_FRAME and q \
                     and len(q[0]) > AC_TXH_LEN + 4 \
                     and not q[0][AC_TXH_LEN + 4] & 1 and c.mhz:
                 self.ack_wait()
+            return
+        if n == SPR_TXE40_CMD150:
+            spr[n] = 0
+            return
+        if n in self.REGS150:
+            spr[n] = self.REGS150[n]
+            return
+        if n == SPR_MAC_CMD40:
+            # the ucode clears a beacon template's valid bit when it takes it,
+            # a hypothesis (the host writes both bits, or neither)
+            if value & 3 in (1, 2):
+                self.bcn_taken = (value & 3) >> 1
             return
         if n == SPR_TXE40_FIFO:
             self.cur = value & 0xF
@@ -1002,11 +1063,143 @@ class TxEngine40(TxEngine):
             spr = self.chip.m.spr
             spr[SPR_TXE40_CMD] = spr.get(SPR_TXE40_CMD, 0) & ~TXE40_GO
 
+    def rate_plcp(self, frames):
+        """The PLCP of the frames' rate: TXH40_PLCP's."""
+        return bytes(frames[0][TXH40_PLCP:TXH40_PLCP + PLCP_LEN])
+
+    def ppdu(self, frames):
+        """The PLCP of the rate the ucode sends at (rate_plcp()), the PSDU of
+        frames (an A-MPDU for MPDUs of a block ack session, else the MPDU)
+        and where each MPDU ends in it. With an HT-SIG the length is the
+        PSDU's; a VHT-SIG has none, and air() no time for it."""
+        plcp = bytearray(self.rate_plcp(frames))
+        mpdus = [f[AC_TXH_LEN:] for f in frames]
+        mpdus = [m + struct.pack("<I", zlib.crc32(m)) for m in mpdus]
+        aggregate = bool(frames[0][6] & AC_MAC_AMPDU)
+        psdu, ends = b"", []
+        if not aggregate:
+            psdu, ends = mpdus[0], [len(mpdus[0])]
+        for m in mpdus if aggregate else ():
+            psdu += bytes(-len(psdu) % 4) + ampdu_delimiter(len(m)) + m
+            ends.append(len(psdu))
+        return self.plcp_len(plcp, len(psdu), aggregate), psdu, ends
+
+    def plcp_len(self, plcp, length, aggregate=False):
+        """plcp as the PHY sends it: an HT-SIG with length, the aggregation
+        bit, its CRC and tail, which the TX header has not; as it is with
+        another encoding."""
+        if self.chip.m.spr.get(SPR_TXE0_PHY_CTL, 0) & PHY_CTL_ENC != ENC_HT:
+            return bytes(plcp)
+        return htsig(plcp[0] & 0x7F, length, plcp[3] | (HTSIG2_AGGREGATE if aggregate else 0),
+                     bool(plcp[0] & HTSIG1_BW40))
+
+    def psdu(self, data):
+        """sent holds the PSDU whole, its FCS included."""
+        return bytes(data)
+
+    def launch(self, chunk, from_fifo):
+        """SPR 0x320: 0x8001 starts an MPDU of the frame handed over last
+        (launch_mpdu()), 0x8000 alone the beacon (launch_beacon()); what the
+        model cannot send keeps TxEngine's conditions alone."""
+        if from_fifo and self.launch_mpdu():
+            return
+        if not from_fifo and self.launch_beacon():
+            return
+        super().launch(chunk, from_fifo)
+
+    def launch_mpdu(self):
+        """The MPDUs of the frame handed over last, each started by its own
+        SPR 0x320 write: the PPDU into sent at the first, each one's
+        COND_TX_POWER and COND_TX_DONE after its end on the air (its PSDU's
+        bytes up to it), the response timeout from the last one's end. False
+        with no hand-over to send."""
+        c = self.chip
+        q = self.fifos[self.cur] if self.cur is not None and self.cur < FIFOS else []
+        if not (self.agg_mpdus and self.mpdus_sent < self.agg_mpdus and q and c.mhz):
+            return False
+        k = self.mpdus_sent
+        self.mpdus_sent += 1
+        first = self.fetched[self.cur] - self.agg_mpdus
+        frames = q[first:first + self.agg_mpdus]
+        if not frames:
+            return False
+        if k == 0:
+            self.on_ppdu = self.ppdu(frames)
+            self.on_ppdu_phy = c.m.spr.get(SPR_TXE0_PHY_CTL, 0)
+            self.ppdu_start = c.clock + self.hold()
+            plcp, psdu, _ends = self.on_ppdu
+            self.roles.append(None)
+            self.sent.append((self.ppdu_start, self.cur, plcp + psdu,
+                              c.m.spr.get(SPR_TXE0_WM0, 0)))
+            self.log.append((c.clock, f"FIFO {self.cur} -> PHY, {self.agg_mpdus} MPDU(s), "
+                                      f"{len(psdu)} bytes"))
+        plcp, _psdu, ends = self.on_ppdu
+        end = self.ppdu_start - c.clock + self.air(self.plcp_len(plcp, ends[min(k, len(ends) - 1)]))[1]
+        _ifs, start, done = c.tx or (0, 0, 0)
+        self.missed = False
+        self.mpdu_launched = True
+        c.pending.append((c.steps + end + start, COND_TX_POWER))
+        c.pending.append((c.steps + end + done, COND_TX_DONE))
+        if k == len(frames) - 1 and len(frames[0]) > AC_TXH_LEN + 4 \
+                and not frames[0][AC_TXH_LEN + 4] & 1:
+            self.ack_wait(end + done)
+        return True
+
+    def launch_beacon(self):
+        """The beacon template the ucode took last (bcn_taken) into sent: its
+        PLCP (CCK or OFDM by SPR_TXE0_PHY_CTL's encoding) and the frame after
+        the template's header, its FCS appended, up to the length in shared
+        memory; COND_TX_POWER and COND_TX_DONE after its air time, no
+        response. False with no length there.
+        On the RT-AC56U's BCM4352 under wl 7.14 the host never reads SPR
+        0x320 with bit 15 set; its bit 0, set between beacons (0x8001's), is
+        clear again 14 to 35 us after a TBTT, as 0x8000 would leave it: the
+        beacon goes at the TBTT. With the model's SPR 0x150 block and RX gate
+        (TXE40_REGS150, rxe.py's SPR 0x290) wl 7.14's ucode writes 0x8000 25
+        us after each TBTT in Revèrbd's R7000.
+        TODO: which template and which bytes 0x8000 sends are not read from
+        a chip. The bases, the header and the lengths are what the drivers
+        write (BCN40_BASES); which of the two is the one whose valid bit the
+        ucode cleared last is a hypothesis."""
+        c = self.chip
+        bases = BCN40_BASES.get(c.m.shm[0], BCN40_BASES_DEFAULT)
+        total = c.m.shm[SHM_BCN40_LEN[self.bcn_taken]]
+        if total <= BCN40_HDR or not c.mhz:
+            return False
+        base = bases[self.bcn_taken]
+        cck = c.m.spr.get(SPR_TXE0_PHY_CTL, 0) & PHY_CTL_ENC == ENC_CCK
+        at = BCN40_PLCP_CCK if cck else BCN40_PLCP_OFDM
+
+        def byte(i):
+            a = base + i
+            return c.template.read(a & ~3) >> 8 * (a & 3) & 0xFF
+        plcp = bytes(byte(at + i) for i in range(PLCP_LEN))
+        mpdu = bytes(byte(i) for i in range(BCN40_HDR, total))
+        data = plcp + mpdu + struct.pack("<I", zlib.crc32(mpdu))
+        start = c.clock + self.hold()
+        self.roles.append(None)
+        self.sent.append((start, "tpl", data, c.m.spr.get(SPR_TXE0_WM0, 0)))
+        self.log.append((c.clock, f"beacon template {self.bcn_taken} ({base:#05x}) -> PHY, "
+                                  f"{len(mpdu)} bytes"))
+        air = self.air(data)[1]
+        self.air_span = (start, start + air) if air else None
+        end = start - c.clock + air
+        _ifs, tx_start, done = c.tx or (0, 0, 0)
+        self.missed = False
+        c.pending.append((c.steps + end + tx_start, COND_TX_POWER))
+        c.pending.append((c.steps + end + done, COND_TX_DONE))
+        return True
+
     def agg_limits(self):
         """The most MPDUs and bytes of an aggregate (None: no limit)."""
         return (self.chip.m.spr.get(self.AQM.aggparams, 0) & 0x3F) + 1, None
 
     def aggregate(self, fifo):
+        """aqm_take(), and the MPDUs of the hand-over for launch()."""
+        self.agg_mpdus, self.mpdus_sent = self.aqm_take(fifo), 0
+        return self.agg_mpdus
+
+    def aqm_take(self, fifo):
         """The frame handed over and the ones after it that the AQM takes, up
         to agg_limits() (AQMAggParams' count, 1 outside an A-MPDU, 0x1279):
         each one aggregatable and with the first one's epoch. That the epoch
@@ -1230,15 +1423,14 @@ class TxEngine65(TxEngine40):
     like TxEngine40's."""
 
     WATCHED = WATCHED65
+    REGS150 = {}
+    SEND_CLEARS = 0
     AQM = AQM65
     BMC = None
 
     def __init__(self, chip):
         super().__init__(chip)
         self.copied = [False] * FIFOS   # a copy of the head frame, none handed over
-        self.on_ppdu, self.on_ppdu_phy = None, None   # the PPDU going out, its PHY control word
-        self.agg_mpdus = 0              # the MPDUs of the last hand-over
-        self.mpdus_sent = 0             # and those of them sent
         self.source = None              # SPR 0x093's template send, not launched yet
         self.commanded = False          # a send command since the last launch
         self.stop_req = 0               # the FIFOs SPR_TXE65_STOP stops
@@ -1259,85 +1451,29 @@ class TxEngine65(TxEngine40):
         spr[SPR_MACCMD65] = spr.get(SPR_MACCMD65, 0) | MACCMD65_QUEUED
         super().tx_frame(fifo, bytes(data))
 
-    def aggregate(self, fifo):
-        self.agg_mpdus, self.mpdus_sent = super().aggregate(fifo), 0
-        return self.agg_mpdus
-
-    def ppdu(self, frames):
-        """The PLCP of the rate the ucode sends at (its PHY control word in
-        SPR_TXE0_PHY_CTL, the rate block at SPR 0x351), the PSDU of frames
-        (an A-MPDU for MPDUs of a block ack
-        session, else the MPDU) and where each MPDU ends in it. With an
-        HT-SIG the length is the PSDU's; a VHT-SIG has none, and air() no
-        time for it."""
+    def rate_plcp(self, frames):
+        """The PLCP of the rate block being sent, at SPR 0x351 in shared
+        memory."""
         c = self.chip
         rate = c.m.spr.get(SPR_TXE65_RATE, 0)
-        plcp = bytearray(b"".join(c.m.shm[(rate + 3 + i) & (len(c.m.shm) - 1)].to_bytes(2, "little")
-                                  for i in range(3)))
-        mpdus = [f[AC_TXH_LEN:] for f in frames]
-        mpdus = [m + struct.pack("<I", zlib.crc32(m)) for m in mpdus]
-        aggregate = bool(frames[0][6] & AC_MAC_AMPDU)
-        psdu, ends = b"", []
-        if not aggregate:
-            psdu, ends = mpdus[0], [len(mpdus[0])]
-        for m in mpdus if aggregate else ():
-            psdu += bytes(-len(psdu) % 4) + ampdu_delimiter(len(m)) + m
-            ends.append(len(psdu))
-        return self.plcp_len(plcp, len(psdu), aggregate), psdu, ends
-
-    def plcp_len(self, plcp, length, aggregate=False):
-        """plcp as the PHY sends it: an HT-SIG with length, the aggregation
-        bit, its CRC and tail, which the TX header has not; as it is with
-        another encoding."""
-        if self.chip.m.spr.get(SPR_TXE0_PHY_CTL, 0) & PHY_CTL_ENC != ENC_HT:
-            return bytes(plcp)
-        return htsig(plcp[0] & 0x7F, length, plcp[3] | (HTSIG2_AGGREGATE if aggregate else 0),
-                     bool(plcp[0] & HTSIG1_BW40))
-
-    def psdu(self, data):
-        """sent holds the PSDU whole."""
-        return bytes(data)
+        return bytes(b"".join(c.m.shm[(rate + 3 + i) & (len(c.m.shm) - 1)].to_bytes(2, "little")
+                              for i in range(3)))
 
     def phy_ctl(self):
         return self.on_ppdu_phy
 
     def launch(self, chunk, from_fifo):
-        """The MPDUs of the frame handed over last, each started by its own
-        SPR 0x320 write: the PPDU into sent at the first, each one's
-        COND_TX_POWER and COND_TX_DONE after its end on the air (its PSDU's
-        bytes up to it), the response timeout from the last one's end."""
+        """A template's or shared memory's frame where SPR 0x093 or SPR 0x320's
+        bit 3 says so (launch_ppdu()), else an MPDU of the frame handed over
+        last (launch_mpdu()), each started by SPR 0x320 = 0x8000."""
         c = self.chip
-        q = self.fifos[self.cur] if self.cur is not None and self.cur < FIFOS else []
         commanded, self.commanded = self.commanded, False
         if self.source is not None and c.mhz:
             return self.launch_ppdu(*self.template_ppdu(), "template")
         if c.m.spr.get(SPR_TXE40_SEND, 0) & TXE65_SEND_SHM and not commanded and c.mhz:
             return self.launch_ppdu(*self.shm_ppdu(), "shared memory")
-        if not (self.agg_mpdus and self.mpdus_sent < self.agg_mpdus and q and c.mhz):
-            return super().launch(chunk, from_fifo)
-        k = self.mpdus_sent
-        self.mpdus_sent += 1
-        first = self.fetched[self.cur] - self.agg_mpdus
-        frames = q[first:first + self.agg_mpdus]
-        if k == 0:
-            self.on_ppdu = self.ppdu(frames)
-            self.on_ppdu_phy = c.m.spr.get(SPR_TXE0_PHY_CTL, 0)
-            self.ppdu_start = c.clock + self.hold()
-            plcp, psdu, _ends = self.on_ppdu
-            self.roles.append(None)
-            self.sent.append((self.ppdu_start, self.cur, plcp + psdu,
-                              c.m.spr.get(SPR_TXE0_WM0, 0)))
-            self.log.append((c.clock, f"FIFO {self.cur} -> PHY, {self.agg_mpdus} MPDU(s), "
-                                      f"{len(psdu)} bytes"))
-        plcp, _psdu, ends = self.on_ppdu
-        end = self.ppdu_start - c.clock + self.air(self.plcp_len(plcp, ends[k]))[1]
-        _ifs, start, done = c.tx or (0, 0, 0)
-        self.missed = False
-        c.pending.append((c.steps + end + start, COND_TX_POWER))
-        c.pending.append((c.steps + end + done, COND_TX_DONE))
-        if k == len(frames) - 1 and len(frames[0]) > AC_TXH_LEN + 4 \
-                and not frames[0][AC_TXH_LEN + 4] & 1:
-            self.ack_wait(end + done)
+        if not self.launch_mpdu():
+            TxEngine.launch(self, chunk, from_fifo)
 
     def template_ppdu(self):
         """The PLCP and the PSDU, FCS appended, of SPR 0x093's template send."""

@@ -237,7 +237,15 @@ From corerev 40 the ucode needs more:
     EOF, an S-MPDU, which wants an ACK. `RxFrame.eof` False and True give
     those two; None keeps the model's 0x8000 of a frame that is not an A-MPDU.
   - SPR 0x290 bit 0: without it a push reaches no RX DMA ring (RT-AC56U);
-    ucode42 sets it (0x0D03).
+    ucode42 sets it (0x0D03), and b43-next's matrices on the RT-AC56U's
+    BCM4352 read MMIO 0x920 = 0x0001 under 784.2 and under the open ucode.
+    Under wl 7.14's own ucode (0x03A0/0x2716) on the same chip MMIO 0x920
+    reads 0x0000 in every sample (two 20 s watches, 39 matrix passes, the
+    phone associating) while RX DMA FIFO 0 takes 493 frames in 10 s; that
+    ucode reads SPR 0x290 after each frame's address lookup and writes it
+    back with bit 0 clear. So the gate holds only once a ucode has set bit
+    0 (`dma40_armed`, set at that write): a reading that keeps both, not
+    known from the chip.
   - SPR 0x293 counts the PLCPs: ucode42 puts its bits 0..5 in bits 10..15
     of RX header word 9 (0x0A3F), bits that grow from frame to frame on the
     routers.
@@ -511,6 +519,7 @@ class RxEngine:
         self.streaming = False      # the ucode let the frame stream (FIFOCTL1 bit 7)
         self.cut = None             # the bytes a cut frame kept
         self.hdr40 = None           # corerev 40+: the MAC header's length, until SPR 0x240 has it
+        self.dma40_armed = False    # corerev 40+: a ucode set SPR 0x290 bit 0 (the RX DMA gate)
         self.addressed = False      # the frame's addresses in (addresses())
         self.last = None            # the frame started last
         self.air_end = 0            # clock at which the last frame started ends on the air
@@ -1004,7 +1013,8 @@ class RxEngine:
     def deliver(self, hdr, pad):
         c = self.chip
         size = len(hdr) + len(self.frame.data)
-        if c.hw.rx_dma_gate and not c.m.spr.get(SPR_RXE_DMA40, 0) & DMA40_ON:
+        # the gate (the docstring's SPR 0x290) once a ucode has armed it
+        if c.hw.rx_dma_gate and self.dma40_armed and not c.m.spr.get(SPR_RXE_DMA40, 0) & DMA40_ON:
             self.log.append((c.clock, "push, no RX DMA: SPR 0x290 bit 0 clear"))
         else:
             data = self.kept() if self.cut is None else self.frame.data[:self.cut]
