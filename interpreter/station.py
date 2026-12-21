@@ -99,8 +99,11 @@ def ie(eid, body):
 
 class Station:
     def __init__(self, chip, ap, me, ssid, start, log, mcs=15, bw40=True, sgi=True,
-                 ppdus=20, members=16, length=1500, gap_us=100, tcp=None, density=5):
+                 ppdus=20, members=16, length=1500, gap_us=100, tcp=None, density=5,
+                 arp=None, vht=False, loss=None):
         self.chip, self.ap, self.me, self.ssid = chip, ap, me, ssid
+        self.arp, self.vht = arp, vht
+        self.loss, self.received = loss, {}
         self.flow = ipflow.TcpFlow(tcp[0], tcp[1], 50000, tcp[2]) if tcp else None
         self.density = density      # the minimum MPDU start spacing it asks for: 2^(d - 3) us, none for 0
         self.peer, self.idle = None, False
@@ -208,6 +211,12 @@ class Station:
         fc = mpdu[0] | mpdu[1] << 8
         body = mpdu[26 if fc & FC_SUBTYPE_QOS else 24:]
         pkt = ipflow.parse(body)
+        if self.arp and self.state == "arp" and pkt and pkt[0] == "arp":
+            src, dst = self.arp
+            if pkt[1:] == (ipflow.ARP_REPLY, self.ap, dst, self.me, src):
+                self.state = "done"
+                self.log("STA matched ARP reply from AP")
+            return
         if pkt is None or self.flow is None:
             return
         if pkt[0] == "arp":
@@ -228,18 +237,73 @@ class Station:
             self.idle = True
         self.resume()
 
-    def send(self, mpdu, after_us, what):
-        """A legacy frame at 6 Mb/s, after_us from now or from the end on the
-        air of the AP's frame it answers, whichever is later."""
-        f = rxe.RxFrame(ofdm_plcp(mpdu) + mpdu, ra_match=True, bss_match=True)
+    def send(self, mpdu, after_us, what, vht=False):
+        """A legacy frame at 6 Mb/s or a VHT80 S-MPDU, after_us from now
+        or the end of the AP frame it answers, whichever is later."""
+        if vht:
+            # SU uplink, group 0, partial AID from the BSSID, MCS 0, one stream.
+            aid = int.from_bytes(self.ap, "little") >> 39
+            plcp = txe.vhtsig(0x200C00006 | aid << 13)
+            pre, whole = txe.vht80_us(plcp, len(mpdu))
+            f = rxe.RxFrame(plcp + mpdu, ofdm=False, ftype=3, eof=True,
+                            plcp_us=pre, air_us=whole, subbands=0xF)
+            self.log("STA VHT80 S-MPDU MCS 0")
+        else:
+            f = rxe.RxFrame(ofdm_plcp(mpdu) + mpdu, ra_match=True, bss_match=True)
         self.chip.rxe.rx_frame(f, at=max(self.chip.clock, self.end) + self.us(after_us))
         self.log(f"STA {what} {len(mpdu)} bytes")
 
+    def block_ack(self, tid, ssn, end):
+        bitmap = sum(1 << ((sn - ssn) & 4095) for sn in self.received.get(tid, ())
+                     if (sn - ssn) & 4095 < 64)
+        ba = fcs(struct.pack("<HH", FC_BA, 0) + self.ap + self.me +
+                 struct.pack("<HHQ", tid << 12 | 4, ssn << 4, bitmap))
+        self.log(f"STA compressed BA tid {tid} SSN {ssn} bitmap {bitmap:#018x}")
+        self.chip.rxe.rx_frame(rxe.RxFrame(ofdm_plcp(ba) + ba, ra_match=True, bss_match=True,
+                                           plcp_us=10, air_us=legacy_us(ba), response=True),
+                               at=end + self.us(SIFS_US))
+
+    def vht_receive(self, clock, data):
+        """One BA per PPDU, including a one-member retransmission."""
+        self.end = clock + self.chip.txe.air(data)[1]
+        loss = self.loss
+        if loss != "exhaust":
+            self.loss = None
+        tid = ssn = None
+        for i, m in enumerate(txe.vht_members(data)):
+            if len(m) < 30 or m[4:16] != self.me + self.ap or m[0] != 0x88:
+                return
+            sn = int.from_bytes(m[22:24], "little") >> 4
+            if tid is None:
+                tid, ssn = m[24] & 15, sn
+            if tid != m[24] & 15:
+                return
+            ok = fcs(m[:-4]) == m and not (loss == "partial" and i == 1)
+            self.log(f"STA VHT SN {sn} retry {int(bool(m[1] & 8))} received {int(ok)}")
+            if ok:
+                seen = self.received.setdefault(tid, set())
+                if sn not in seen:
+                    self.on_data(m[:-4])
+                seen.add(sn)
+        if ssn is None:
+            return
+        self.received[tid] = {sn for sn in self.received.get(tid, ()) if (sn - ssn) & 4095 < 64}
+        if loss in ("timeout", "exhaust"):
+            self.log("STA compressed BA suppressed")
+        else:
+            self.block_ack(tid, ssn, self.end)
+
     def on_air(self, clock, fifo, data, wm0):
+        if isinstance(data, txe.VhtAggregate):
+            self.vht_receive(clock, data)
+            return
         mpdu = data[PLCP_LEN:]
-        if len(mpdu) < 16 or mpdu[4:10] != self.me:
+        if len(mpdu) < 10 or mpdu[4:10] != self.me:
             return
         fc = mpdu[0] | mpdu[1] << 8
+        # sent holds no FCS. ACK and CTS are ten bytes, without a TA.
+        if len(mpdu) < 16 and fc not in (FC_ACK, FC_CTS):
+            return
         txe_ = self.chip.txe
         role = txe_.roles[len(txe_.sent) - 1] if len(txe_.roles) == len(txe_.sent) else None
         self.log(f"STA rx fc {fc:#06x} fifo {fifo} {len(mpdu)} bytes, state {self.state}"
@@ -249,6 +313,19 @@ class Station:
             return
         done = txe_.done_steps(data)
         self.end = clock + done
+        if fc == FC_RTS and self.vht and mpdu[10:16] == self.ap:
+            # 24 Mb/s RTS on 36/80. Reserve the time left after SIFS and CTS.
+            duration = max(0, int.from_bytes(mpdu[2:4], "little") - SIFS_US - 28)
+            cts = fcs(struct.pack("<HH", FC_CTS, duration) + self.ap)
+            self.chip.rxe.rx_frame(rxe.RxFrame(ofdm_plcp(cts, 9) + cts, ra_match=True, bss_match=True,
+                                               plcp_us=10, air_us=28, response=True, subbands=15),
+                                   at=clock + done + self.us(SIFS_US))
+            return
+        if fc == FC_BAR and self.vht:
+            if len(mpdu) >= 20 and mpdu[10:16] == self.ap:
+                ctl, start = struct.unpack_from("<HH", mpdu, 16)
+                self.block_ack(ctl >> 12, start >> 4, self.end)
+            return
         if fc == FC_BAR:
             ssn = struct.unpack_from("<H", mpdu, 18)[0]
             ba = fcs(struct.pack("<HH", FC_BA, 0) + mpdu[10:16] + self.me +
@@ -304,11 +381,11 @@ class Station:
         elif fc == FC_ACTION and body[:2] == bytes([CAT_BA, ADDBA_RESP]) and self.state == "addba":
             status, params = struct.unpack_from("<HH", body, 3)
             self.log(f"STA ADDBA response, status {status}, parameters {params:#06x}")
-            if self.flow:
+            if self.arp or self.flow:
                 self.state = "arp"
-                self.send(self.data(BROADCAST, ipflow.arp(ipflow.ARP_REQUEST, self.me, self.flow.src,
-                                                          bytes(6), self.flow.dst)),
-                          REPLY_US, "ARP request")
+                src, dst = self.arp or (self.flow.src, self.flow.dst)
+                self.send(self.data(BROADCAST, ipflow.arp(ipflow.ARP_REQUEST, self.me, src, bytes(6), dst)),
+                          REPLY_US, "ARP request", vht=self.vht)
                 return
             self.state = "data"
             self.left = self.ppdus
@@ -346,8 +423,10 @@ class Station:
         ext = ie(50, bytes([0x30, 0x48, 0x60, 0x6C]))
         mcs_set = bytes([0xFF, 0xFF] + [0] * 10 + [0x01, 0, 0, 0])
         ht = ie(45, struct.pack("<HB", HT_CAP, AMPDU_PARAMS | self.density << 2) + mcs_set + bytes(2 + 4 + 1))
+        # Short GI at 80 MHz, MCS 0..9 on each of two streams, Rx and Tx.
+        vht = ie(191, struct.pack("<IHHHH", 0x20, 0xFFFA, 0, 0xFFFA, 0)) if self.vht else b""
         wmm = ie(221, bytes([0x00, 0x50, 0xF2, 0x02, 0x00, 0x01, 0x00]))
-        return struct.pack("<HH", 0x0421, 10) + ie(0, self.ssid) + rates + ext + ht + wmm
+        return struct.pack("<HH", 0x0421, 10) + ie(0, self.ssid) + rates + ext + ht + vht + wmm
 
     def qos_data(self):
         llc = bytes([0xAA, 0xAA, 0x03, 0, 0, 0, 0x08, 0x00])

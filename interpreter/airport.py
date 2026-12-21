@@ -58,6 +58,7 @@ is then; its MPDU is final only once its preamble is out and it streams
 import socket
 
 import rxe
+import txe
 
 MBOX_SEQ, MBOX_DATA, MBOX_ACK, MBOX_DONE, MBOX_OUT = 0x3F40, 0x3F44, 0x3F48, 0x3F4C, 0x3F50
 # The air's encodings (B43_TXH_PHY_ENC, rev 40's PHY control) as the frame
@@ -169,7 +170,7 @@ class AirPort:
             streams = len(chip.txe.streams)
             on_air(fifo, chunk)
             if len(chip.txe.streams) > streams:
-                _at, start, fifo, chunk = chip.txe.streams[-1]
+                _at, start, fifo, chunk, _role = chip.txe.streams[-1]
                 data = chip.txe.modified(chunk)
                 port.launched[(start, fifo)] = data
                 port.report(start, data, final=False)
@@ -277,11 +278,10 @@ class AirPort:
 
     @staticmethod
     def split(f):
-        """An HT PPDU with HT-SIG's aggregation bit into its MPDUs: the
+        """Split an HT aggregate or a delimited VHT PSDU into MPDUs. The
         first after the PLCP, the others behind it (rxe.py), the first's air
-        time its share of the PSDU's; one alone an A-MPDU's still, with no
-        EOF (RxFrame.eof)."""
-        if f.ftype != ENC_HT or len(f.data) <= PLCP_LEN or not f.data[3] & HTSIG2_AGGREGATE:
+        time its share of the PSDU's; a single VHT member uses its delimiter EOF."""
+        if f.ftype != 3 and not (f.ftype == ENC_HT and len(f.data) > PLCP_LEN and f.data[3] & HTSIG2_AGGREGATE):
             return
         psdu, mpdus, i = f.data[PLCP_LEN:], [], 0
         while i + 4 <= len(psdu) and psdu[i + 3] == AMPDU_DELIM_SIG:
@@ -295,7 +295,7 @@ class AirPort:
             f.air_us = f.plcp_us + (f.air_us - f.plcp_us) * (4 + len(mpdus[0])) / len(psdu)
         f.data, f.behind = f.data[:PLCP_LEN] + mpdus[0], tuple(mpdus[1:])
         if not f.behind:
-            f.eof = False
+            f.eof = f.ftype == 3 and bool(psdu[0] & 1)
 
     def match(self, mpdu):
         if self.chip.hw.corerev >= 40 or len(mpdu) < 10:
@@ -323,7 +323,7 @@ class AirPort:
 
     def report(self, clock, data, final=True):
         c = self.chip
-        phy = c.txe.phy_ctl()
+        phy = c.txe.formats[-1] if isinstance(data, txe.VhtAggregate) else c.txe.phy_ctl()
         end = clock + c.txe.air(data)[1]
         self.send(f"X {self.ns(clock)} {self.ns(end)} {'-' if phy is None else f'{phy:x}'} "
                   f"{int(final)} {c.txe.psdu(data).hex()}")

@@ -484,3 +484,23 @@ run the main loop, but a command the ucode picks up by reading the MAC
 command register dispatches through IHR reads this interpreter does not
 model, so those handlers do not run (the command is recorded, and whatever
 the host routed through shared memory for it is still applied).
+
+### BCM4360 AC, D11 revisions 40 and 42
+
+`boardd.py --d11-ac` selects the R6200 serializer. The default engine
+is unchanged. Use `--station-vht` for the two-stream peer. The R6200
+guest uses an open AP on 36/80 with `--station-arp 10.1.0.2 10.1.0.1`.
+
+`--vht-offload` is experimental. With wl 6.30.163.2002 and 802.208
+the host hands off real DMA frames, the AQM selects a group and the
+PSM sends RTS. After a valid CTS the model continues from the first
+descriptor's VHT rate. It applies the 64-bit compressed BA to the
+12-bit sequence numbers, resends missing MPDUs with Retry set, and
+posts one simulated status per original group. It allows up to three
+attempts at the same rate. The post-CTS launch, header refresh, timing,
+retry limit and status fields need hardware confirmation.
+
+`--station-loss partial` misses the second MPDU once. `timeout` drops
+one data BA and `exhaust` drops every data BA. BAR is answered from
+the receive history. Run `python3 interpreter/test_vht.py -v` without
+firmware. See the companion Reverbd qemu/r6200/ampdu.sh for guest runs.

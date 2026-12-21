@@ -284,7 +284,8 @@ class Recorder:
 class Chip:
     def __init__(self, prog, hw, devices=None, inits=None, tx=None, mhz=None,
                  recorder=None, phy_version=None, skip_time_waits=False, nap_us=None,
-                 bus_latency=0, access_us=0, dma_fifos=0, event=None, radio_read_flag=0):
+                 bus_latency=0, access_us=0, dma_fifos=0, event=None, radio_read_flag=0,
+                 d11_ac=False):
         self.prog = prog
         self.hw = hw
         self.devices = {name: RegisterFile(name) for name in
@@ -371,8 +372,10 @@ class Chip:
         self.flags_key = None
         self.raised_at = {}             # event -> step it was first seen raised
         self.tested_at = {}             # selector -> step of its last jext/jnext
+        self.d11_ac = d11_ac and hw.corerev in (40, 42)
         self.rxe = rxe.RxEngine(self)
         self.txe = (txe.TxEngine if hw.corerev < 40 else
+                    txe.TxEngine4360 if self.d11_ac else
                     txe.TxEngine40 if hw.corerev < 64 else txe.TxEngine65)(self)
         self.watched |= set(self.txe.WATCHED)
         self.watched |= {rxe.SPR_RXE_FIFOCTL1, rxe.SPR_RXE_LOOKUP40, rxe.SPR_RXE_MARK,

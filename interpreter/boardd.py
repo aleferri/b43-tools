@@ -185,7 +185,7 @@ def make_board(args, fallback):
     phy.source = radio.source = b.source
     chip = vchip.Chip([], core.for_corerev(args.corerev), {"phy": phy, "radio": radio},
                       tx=TX_ENGINE, mhz=args.psm_mhz or core.psm_mhz(args.corerev),
-                      phy_version=phy_ver,
+                      phy_version=phy_ver, d11_ac=args.d11_ac or args.station_vht or args.vht_offload,
                       skip_time_waits=True, nap_us=NAP_US, access_us=args.access_us,
                       dma_fifos=DMA_FIFOS, event=b.event, radio_read_flag=read_flag)
     chip.macctl = first_read(fallback, args.d11_offset + MACCONTROL, 32)
@@ -207,11 +207,14 @@ def make_board(args, fallback):
         chip.bp_read = bp_read
     if args.ampdu_lead is not None:
         chip.txe.ampdu_lead_us = args.ampdu_lead
+    if args.vht_offload and chip.hw.corerev in (40, 42):
+        chip.txe.vht_offload = True
     if args.station is not None:
         station.Station(chip, args.station_ap, args.station_me, args.station_ssid.encode(),
                         args.station, b.event, mcs=args.station_mcs, bw40=args.station_bw == 40,
                         ppdus=args.station_ppdus, members=args.station_members,
-                        tcp=args.station_tcp, density=args.station_density).attach(b)
+                        tcp=args.station_tcp, density=args.station_density,
+                        arp=args.station_arp, vht=args.station_vht, loss=args.station_loss).attach(b)
     if args.ssb_ids:
         ssbagent.wrap(b.cores, args.ssb_ids)
     if args.air:
@@ -288,7 +291,17 @@ def add_options(ap):
                     help="how long before a member's tail ends the next member's fetch must "
                     "start, in the chip's A-MPDUs before corerev 40 (txe.py, a hypothesis; "
                     "default 0); negative: never an underflow")
-    ap.add_argument("--station-tcp", metavar="ME,AP,PORT", type=tcp_endpoints,
+    ap.add_argument("--d11-ac", action="store_true", help="R6200 D11 40/42 AC serializer")
+    ap.add_argument("--vht-offload", action="store_true",
+                    help="experimental D11 40/42 VHT data and status after RTS/CTS")
+    ap.add_argument("--station-loss", choices=("partial", "timeout", "exhaust"),
+                    help="omit member two once, suppress one BA, or suppress every BA")
+    ap.add_argument("--station-vht", action="store_true",
+                    help="advertise two VHT spatial streams to the AP")
+    traffic = ap.add_mutually_exclusive_group()
+    traffic.add_argument("--station-arp", nargs=2, metavar=("ME", "AP"), type=socket.inet_aton,
+                         help="ask the AP for its IPv4 address mapping after association")
+    traffic.add_argument("--station-tcp", metavar="ME,AP,PORT", type=tcp_endpoints,
                     help="the upload is a TCP flow from address ME to a sink on AP:PORT "
                     "(station.py, ipflow.py)")
     ap.add_argument("--ssb-ids", metavar="IDHIGH,...",

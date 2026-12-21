@@ -176,13 +176,13 @@ WATCHED = (SPR_TXE0_FIFO_CMD, SPR_TXE0_SELECT, SPR_TX_STATUS0, *TPL_DATA, SPR_TX
 TXH_MAC_ACK = 0x01              # b43_txhdr mac_ctl: an immediate ACK wanted (pre-40)
 SPR_TXE0_PHY_CTL = 0x086        # the PHY control word the frame goes out with (phyctl.py)
 PHY_CTL_ENC, PHY_CTL_SHORTPRMBL = 0x0003, 0x0010    # b43's B43_TXH_PHY_ENC, _SHORTPRMBL
-ENC_CCK, ENC_OFDM, ENC_HT = 0, 1, 2
+ENC_CCK, ENC_OFDM, ENC_HT, ENC_VHT = 0, 1, 2, 3
 PLCP_LEN = 6                    # the PLCP bytes before an entry of sent's PSDU
 OFDM_MBPS = {0xB: 6, 0xF: 9, 0xA: 12, 0xE: 18, 0x9: 24, 0xD: 36, 0x8: 48, 0xC: 54}
 CCK_SIGNAL = (0x0A, 0x14, 0x37, 0x6E)   # 1, 2, 5.5, 11 Mb/s
 HT_BITS = (26, 52, 78, 104, 156, 208, 234, 260)   # data bits per symbol, MCS 0..7, 20 MHz
 HT_BITS40 = (54, 108, 162, 216, 324, 432, 486, 540)
-HTSIG1_BW40, HTSIG2_SGI = 0x80, 0x80
+HTSIG1_BW40, HTSIG2_SGI, HTSIG2_AGGREGATE = 0x80, 0x80, 0x08
 HT_LTFS = {1: 1, 2: 2, 3: 4, 4: 4}     # HT-LTFs of N spatial streams, after L-STF..HT-STF
 # no ACK within SIFS + a slot + the PHY's RX start delay after the end of a
 # frame that wants one: COND_RX_RSPTMOUT (0x23; the ucode counts it in
@@ -249,11 +249,11 @@ def htsig(mcs, length, sig2=0x06, bw40=False):
                       sum(v << i for i, v in enumerate(rest[8:]))])
 
 
-def ampdu_delimiter(length):
+def ampdu_delimiter(length, eof=False):
     """An A-MPDU's delimiter before an MPDU of length bytes: the length's
     low 12 bits in 15:4 and its next two in 3:2, the CRC-8 of HT-SIG's
     polynomial over those 16 bits, the signature."""
-    word = (length & 0xFFF) << 4 | (length >> 12 & 3) << 2
+    word = (length & 0xFFF) << 4 | (length >> 12 & 3) << 2 | int(eof)
     crc = htsig_crc([word >> i & 1 for i in range(16)])
     return struct.pack("<HBB", word, sum(b << i for i, b in enumerate(crc)), AMPDU_DELIM_SIG)
 
@@ -567,7 +567,7 @@ class TxEngine:
 
     def phy_ctl(self):
         """The PHY control word of the frame going out, None where its
-        encoding is not known (corerev 40+)."""
+        encoding is not known."""
         c = self.chip
         return c.m.spr.get(SPR_TXE0_PHY_CTL) if c.hw.corerev < 40 else None
 
@@ -1306,6 +1306,370 @@ class TxEngine40(TxEngine):
         self.publish()
 
 
+SPR_TXE40_SIG_LO, SPR_TXE40_SIG_HI = 0x323, 0x324
+SPR_TXE40_SIG_EXT = 0x325
+TXE40_BEACON = 0x8000
+AC_PHY_LEN = 12
+
+
+def vhtsig(signal):
+    """Complete the low 34 bits of VHT-SIG-A with the CRC and tail."""
+    signal &= (1 << 34) - 1
+    crc = htsig_crc([signal >> i & 1 for i in range(34)])
+    return (signal | sum(b << (34 + i) for i, b in enumerate(crc))).to_bytes(6, "little")
+
+
+def vht80_us(plcp, length):
+    """SU, BCC, no STBC. Approximate airtime using one encoder tail.
+    length counts the MPDU with its FCS, before its four-byte delimiter.
+    """
+    sig = int.from_bytes(plcp, "little")
+    nss, mcs = 1 + (sig >> 10 & 7), sig >> 28 & 15
+    if sig & 3 != 2 or sig >> 4 & 63 not in (0, 63) or sig & (8 | 1 << 26) or nss > 3 or mcs > 9:
+        return None
+    bits = (117, 234, 351, 468, 702, 936, 1053, 1170, 1404, 1560)[mcs] * nss
+    pre = 36 + 4 * HT_LTFS[nss]
+    symbols = -(-(22 + 8 * (length + 4)) // bits)
+    return pre, pre + 4 * ((symbols * 9 + 9) // 10 if plcp[3] & 1 else symbols)
+
+
+class VhtAggregate(bytes):
+    """Complete PLCP and PSDU, including delimiters and MPDU checksums."""
+
+
+def vht_members(wire):
+    at = PLCP_LEN
+    while at < len(wire):
+        word = int.from_bytes(wire[at:at + 2], "little")
+        n = word >> 4 | (word >> 2 & 3) << 12
+        if not n or wire[at:at + 4] != ampdu_delimiter(n) or at + 4 + n > len(wire):
+            return
+        yield wire[at + 4:at + 4 + n]
+        at += 4 + n + (-n & 3)
+
+
+@dataclass
+class ACExchange:
+    fifo: int
+    frames: list
+    phy: int
+    plcp: bytes
+    seq: list
+    state: str = "cts"
+    end: int = 0
+    rounds: int = 0
+    attempts: int = 0
+    acked: int = 0
+
+
+class TxEngine4360(TxEngine40):
+    """D11 40/42 AC transmit path. At the serializer the PSM uses a 12-byte
+    PHY header, so TME word 6 is the frame control, 7 the duration and
+    17 the sequence control. The simulated air takes a 6-byte PLCP.
+    Model inferred from R6200 wl 6.30.163.2002 on 5 GHz. Both OFDM
+    SIGNAL and HT-SIG count the FCS. With vht_offload the queued
+    VHT frames also go on air after an addressed CTS. This continuation,
+    the retry budget and status construction are model assumptions.
+    The host writes real DMA descriptors and reads the simulated TX statuses.
+    """
+
+    def __init__(self, chip):
+        super().__init__(chip)
+        self.exchange = self.deadline = None
+        self.vht_offload = False
+        self.max_attempts = 3
+        self.header_cache = {}
+        self.refresh = set()
+        self.responses = []
+        self.last_response = None
+        self.tx_airtime = 0
+        self.formats = []  # PHY control words in sent order, for captures
+
+    def copy(self, fifo, start, count, addr, value):
+        # On 802.208 the first read copies 20 bytes at offset 0. After
+        # an offloaded completion the next read can start at 20, reusing
+        # the previous frame ID for a BAR. Refresh the header window at
+        # its observed address, leaving the PSM to form the BAR status.
+        if self.vht_offload and fifo is not None and fifo < FIFOS and not value & TXE40_SENDING:
+            if start == 0 and count == 20:
+                self.header_cache[fifo] = addr
+                self.refresh.discard(fifo)
+            elif start == 20 and fifo in self.refresh and fifo in self.header_cache:
+                self.refresh.discard(fifo)
+                self.log.append((self.chip.clock, f"VHT model refresh FIFO {fifo} header"))
+                super().copy(fifo, 0, 20, self.header_cache[fifo], value)
+        super().copy(fifo, start, count, addr, value)
+
+    def agg_limits(self):
+        count, _ = super().agg_limits()
+        spr = self.chip.m.spr
+        # AQMMaxAggLen at MMIO 0x812/0x814. The guest sets 65535.
+        if self.cur is not None and self.cur < FIFOS:
+            q, k = self.fifos[self.cur], self.fetched[self.cur]
+            if k < len(q) and (len(q[k]) < AC_TXH_LEN or not q[k][6] & AC_MAC_AMPDU):
+                count = 1
+        return count, (spr.get(0x209, 0) | spr.get(0x20A, 0) << 16) or 65535
+
+    def protected(self, fifo):
+        """Arm only a VHT BA session actually handed over by BMCCmd."""
+        if not self.vht_offload or self.exchange or not 1 <= self.agg_mpdus <= 64:
+            return
+        frames = self.fifos[fifo][:self.agg_mpdus]
+        if len(frames) != self.agg_mpdus or len(frames) != self.fetched[fifo]:
+            return
+        hdr = frames[0]
+        if len(hdr) < AC_TXH_LEN + 26 or hdr[24] & PHY_CTL_ENC != ENC_VHT:
+            return
+        phy = int.from_bytes(hdr[24:26], "little")
+        plcp = vhtsig(int.from_bytes(self.rate_plcp(frames), "little"))
+        if not vht80_us(plcp, 0):
+            return
+        seq = []
+        first = hdr[AC_TXH_LEN:]
+        for frame in frames:
+            m = frame[AC_TXH_LEN:]
+            if len(m) < 26 or not frame[6] & AC_MAC_AMPDU or m[0] != 0x88 or m[1] & 3 != 2 \
+                    or m[4:16] != first[4:16] or m[24] & 15 != first[24] & 15 \
+                    or frame[24:36] != hdr[24:36] or len(m) + FCS_LEN != int.from_bytes(frame[14:16], "little"):
+                return
+            sn = int.from_bytes(m[22:24], "little") >> 4
+            if sn in seq or (seq and (sn - seq[0]) % 4096 >= 64):
+                return
+            seq.append(sn)
+        self.exchange = ACExchange(fifo, frames, phy, plcp, seq)
+        self.exchange.end = self.chip.clock + self.done_steps() + self.tx_airtime
+        self.deadline = self.exchange.end + 100 * self.chip.mhz
+
+    def next_clock(self):
+        t = super().next_clock()
+        if self.deadline is None:
+            return t
+        return self.deadline if t is None else min(t, self.deadline)
+
+    def response(self, data):
+        """Only a complete addressed control frame with a valid FCS can advance TX."""
+        x, c = self.exchange, self.chip
+        if not x or c.clock < x.end or c.clock > self.deadline:
+            return
+        m = data[PLCP_LEN:]
+        first = x.frames[0][AC_TXH_LEN:]
+        if len(m) < 14 or m[1] & 3 or m[4:10] != first[10:16] \
+                or zlib.crc32(m[:-4]) != int.from_bytes(m[-4:], "little"):
+            return
+        if x.state == "cts" and len(m) == 14 and m[0] == 0xc4:
+            x.state = "send"
+            self.deadline = c.clock + c.sifs_us() * c.mhz
+        elif x.state == "ba" and len(m) == 32 and m[0] == 0x94 and m[10:16] == first[4:10]:
+            ctl, start, bitmap = struct.unpack_from("<HHQ", m, 16)
+            if ctl & 0xffe != 4 or ctl >> 12 != first[24] & 15 or start & 15:
+                return
+            if all((sn - (start >> 4)) & 4095 >= 64 for sn in x.seq):
+                return
+            for i, sn in enumerate(x.seq):
+                offset = (sn - (start >> 4)) & 4095
+                if offset < 64 and bitmap & (1 << offset):
+                    x.acked |= 1 << i
+            self.resolve()
+
+    def resolve(self):
+        x, c = self.exchange, self.chip
+        if x.acked == (1 << len(x.frames)) - 1 or x.rounds >= self.max_attempts:
+            x.state = "status"
+            self.deadline = c.clock
+        else:
+            x.state = "send"
+            self.deadline = c.clock + AIFS_US * c.mhz
+
+    def tick(self):
+        super().tick()
+        x, c = self.exchange, self.chip
+        f = c.rxe.frame
+        if c.rxe.complete and f and f.response and f is not self.last_response and f.fcs_ok \
+                and not c.rxe.lost and c.rxe.cut is None:
+            self.last_response = f
+            self.responses.append((c.clock, f.data))
+            self.response(f.data)
+        if not x:
+            return
+        if c.clock < self.deadline:
+            return
+        if x.state == "cts":
+            # The PSM owns the RTS timeout and its retry.
+            self.exchange = self.deadline = None
+        elif x.state == "ba":
+            self.log.append((c.clock, "VHT model BA timeout"))
+            self.resolve()
+        elif x.state == "send":
+            self.transmit(x)
+        elif self.txs.full():
+            self.deadline = c.clock + 10 * c.mhz
+        else:
+            self.finish(x)
+
+    def transmit(self, x):
+        """A single PSDU for the outstanding members. A retry preserves SN."""
+        c = self.chip
+        frames = []
+        for i, frame in enumerate(x.frames):
+            if x.acked >> i & 1:
+                continue
+            if x.rounds:
+                frame = bytearray(frame)
+                frame[AC_TXH_LEN + 1] |= 8
+            frames.append(frame)
+        x.attempts += len(frames)
+        x.rounds += 1
+        _, psdu, _ = self.ppdu(frames)
+        wire = VhtAggregate(x.plcp + psdu)
+        x.end = c.clock + self.air(wire)[1]
+        self.air_span = c.clock, x.end
+        # Allow RX start through ACK_TIMEOUT_US and completion of a
+        # 32-byte BA at the lowest OFDM basic rate (68 us in total).
+        self.deadline = x.end + (ACK_TIMEOUT_US + 68) * c.mhz
+        x.state = "ba"
+        self.formats.append(x.phy)
+        self.roles.append(None)
+        self.log.append((c.clock, f"VHT model FIFO {x.fifo} round {x.rounds} MPDUs {len(frames)} "
+                                  f"PSDU {len(psdu)} bytes"))
+        self.sent.append((c.clock, x.fifo, wire, 0))
+
+    def finish(self, x):
+        """Model one completion for the original DMA group, including holes."""
+        c, n = self.chip, len(x.frames)
+        if self.fifos[x.fifo][:n] != x.frames:
+            raise RuntimeError("AQM changed during VHT exchange")
+        cookie = int.from_bytes(x.frames[0][16:18], "little")
+        bitmap = sum(1 << ((sn - x.seq[0]) & 4095)
+                     for i, sn in enumerate(x.seq) if x.acked >> i & 1)
+        w = (cookie << 16 | n << 8 | (0x8000 if bitmap else 0) | 3, x.seq[0],
+             x.attempts | bin(x.acked).count("1") << 8, 0, 1, bitmap & 0xffffffff,
+             bitmap >> 32, int(c.tsf()) & 0xffff)
+        self.refresh.add(x.fifo)
+        del self.fifos[x.fifo][:n]
+        self.marked[x.fifo].clear()
+        self.fetched[x.fifo] = self.agg_mpdus = self.mpdus_sent = 0
+        self.exchange = self.deadline = None
+        self.log.append((c.clock, "VHT model TX status " + " ".join(f"{v:08x}" for v in w)))
+        self.report(TxStatus(w, c.clock))
+        self.publish()
+        c.poke()
+
+    def to_sent(self, clock, fifo, chunk, role):
+        self.formats.append(self.phy_ctl())
+        super().to_sent(clock, fifo, chunk, role)
+
+    def air(self, chunk):
+        if isinstance(chunk, VhtAggregate):
+            us = vht80_us(chunk[:PLCP_LEN], len(chunk) - PLCP_LEN - 4)
+            return tuple(int(t * self.chip.mhz) for t in us)
+        if chunk and self.phy_ctl() & PHY_CTL_ENC == ENC_VHT:
+            us = vht80_us(chunk[:PLCP_LEN], len(chunk) - PLCP_LEN + FCS_LEN)
+            return tuple(int(t * self.chip.mhz) for t in us) if us and self.chip.mhz else (0, 0)
+        return super().air(chunk)
+
+    def psdu(self, data, phy=None):
+        # The PSM and local peer see the MPDU. The medium gets the
+        # delimiter of a VHT single MPDU in front of it as well.
+        if isinstance(data, VhtAggregate):
+            return bytes(data)
+        out = TxEngine.psdu(self, data)
+        if (self.phy_ctl() if phy is None else phy) & PHY_CTL_ENC == ENC_VHT:
+            m = out[PLCP_LEN:]
+            return out[:PLCP_LEN] + ampdu_delimiter(len(m), eof=True) + m
+        return out
+
+    def ack_wait(self, done=None):
+        # TxEngine40.service starts the timer just after the launch.
+        if done is None:
+            done = self.done_steps() + self.tx_airtime
+        super().ack_wait(done)
+
+    def phy_ctl(self):
+        return self.chip.m.spr.get(SPR_TXE0_PHY_CTL, 0)
+
+    def modified(self, chunk):
+        if not chunk:
+            return chunk
+        # Apply the PSM's masks at the AC offsets. Leave the PLCP alone.
+        return chunk[:PLCP_LEN] + super().modified(bytes(AC_PHY_LEN) + chunk[PLCP_LEN:])[AC_PHY_LEN:]
+
+    def serialize(self, command):
+        c = self.chip
+        spr = c.m.spr
+        enc = self.phy_ctl() & PHY_CTL_ENC
+        if enc not in (ENC_OFDM, ENC_HT, ENC_VHT):
+            return None
+        if command == TXE40_BEACON and enc == ENC_OFDM:
+            start = spr.get(SPR_TXE40_OFFSET, 0)
+            count = spr.get(SPR_TXE40_COUNT, 0)
+            if not AC_PHY_LEN + 36 <= count <= AC_PHY_LEN + 4091:
+                return None
+            raw = b"".join(c.template.read(at).to_bytes(4, "little")
+                           for at in range(start & ~3, start + count, 4))
+            raw = raw[start & 3:(start & 3) + count]
+            signal = int.from_bytes(raw[3:6], "little")
+            mpdu = bytearray(raw[AC_PHY_LEN:])
+            if mpdu[0] != 0x80 or not c.mhz:
+                return None
+            mpdu[24:32] = (int(c.tsf()) & 0xFFFFFFFFFFFFFFFF).to_bytes(8, "little")
+            fifo = "tpl"
+        elif command == TXE40_SEND_FRAME:
+            signal = spr.get(SPR_TXE40_SIG_LO, 0) | spr.get(SPR_TXE40_SIG_HI, 0) << 16
+            fifo = self.cur
+            if fifo == 7 and enc == ENC_OFDM:
+                # The PSM fills the response in TME, starting at word 6.
+                size = (signal >> 5 & 0xFFF) - FCS_LEN
+                if size != 10 or self.modified(bytes(PLCP_LEN + size))[PLCP_LEN] not in (0xC4, 0xD4):
+                    return None
+                mpdu = bytes(size)
+                fifo = "tpl"
+            elif fifo is not None and 0 <= fifo < 6 and self.fifos[fifo] and self.fetched[fifo]:
+                frame = self.fifos[fifo][0]
+                if enc == ENC_OFDM and signal >> 5 & 0xFFF == 20 and spr.get(SPR_TXE40_COUNT) == 16 \
+                        and len(frame) >= AC_TXH_LEN + 16:
+                    # RTS uses the queued RA and TA with TME words 6 and 7.
+                    return fifo, (signal & 0x1FFFF).to_bytes(6, "little") + frame[AC_TXH_LEN:AC_TXH_LEN + 16]
+                if len(frame) < AC_TXH_LEN + 10 or frame[6] & AC_MAC_AMPDU:
+                    return None
+                mpdu = frame[AC_TXH_LEN:]
+                if int.from_bytes(frame[14:16], "little") != len(mpdu) + FCS_LEN:
+                    return None
+            else:
+                return None
+        else:
+            return None
+        if enc == ENC_VHT:
+            plcp = vhtsig(signal | spr.get(SPR_TXE40_SIG_EXT, 0) << 32)
+            if len(mpdu) + FCS_LEN > 4095 or not vht80_us(plcp, len(mpdu) + FCS_LEN):
+                return None
+            return fifo, plcp + mpdu
+        if enc == ENC_HT:
+            mcs, length, sig2 = signal & 0x7F, signal >> 8 & 0xFFFF, signal >> 24
+            if mcs > 31 or sig2 & HTSIG2_AGGREGATE or length != len(mpdu) + FCS_LEN:
+                return None
+            return fifo, htsig(mcs, length, sig2, bool(signal & HTSIG1_BW40)) + mpdu
+        if signal & 0x1F not in OFDM_MBPS or (signal >> 5 & 0xFFF) != len(mpdu) + FCS_LEN:
+            return None
+        return fifo, (signal & 0x1FFFF).to_bytes(PLCP_LEN, "little") + mpdu
+
+    def launch(self, chunk, from_fifo):
+        command = self.chip.m.spr.get(SPR_TXE40_SEND, 0)
+        frame = self.serialize(command)
+        self.tx_airtime = 0
+        if frame:
+            fifo, chunk = frame
+            self.tx_airtime = self.air(chunk)[1]
+            if fifo != "tpl" and self.modified(chunk)[PLCP_LEN] == 0xb4:
+                self.protected(fifo)
+            self.on_air(fifo, chunk)
+            from_fifo = fifo != "tpl"
+        elif command in (TXE40_SEND_FRAME, TXE40_BEACON):
+            self.log.append((self.chip.clock, f"not serialized: send {command:#x}, FIFO {self.cur}, "
+                                              f"PHY {self.phy_ctl():#x}"))
+        TxEngine.launch(self, chunk, from_fifo)
+
+
+
 # ---- corerev 64 and later ----
 SPR_TXE65_FIFO_RDY = 0x3DE      # ucode65 0x01EC: its low byte, the FIFOs to pick from
 # A TXOP: the ucode starts one with its AC's limit in SPR 0x115 (0x061C),
@@ -1383,7 +1747,6 @@ TXE65_SEND_SHM = 0x0008
 SPR_TXE65_SHM_ADDR, SPR_TXE65_SHM_LEN = 0x232, 0x329
 FC_RTS, FC_BAR = 0x00B4, 0x0084
 AMPDU_DELIM_SIG = 0x4E
-HTSIG1_BW40, HTSIG2_AGGREGATE = 0x80, 0x08
 # Before it contends again for a frame it handed over and did not send, as
 # after an RTS no CTS answered, ucode65 stops the FIFOs (0x0250..0x0266):
 # bits 13:8 of SPR 0x3E5, then waits for their bits 5:0 in SPR 0x384 to rise

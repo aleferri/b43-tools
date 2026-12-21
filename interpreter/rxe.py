@@ -532,6 +532,12 @@ class RxEngine:
     def rx_frame(self, frame, at=None):
         """Queue a frame whose first bit reaches the antenna at clock `at`
         (now if None)."""
+        if self.chip.d11_ac and frame.subbands is None and frame.ftype != 3:
+            # B43_SHM_SH_CHAN: the primary 20 MHz sub-band on 36/80
+            # and its neighbours. HT40 spans the pair containing it.
+            primary = self.chip.m.shm[0xA0 // 2] >> 8 & 3
+            wide = frame.ftype == 2 and frame.data and frame.data[0] & 0x80
+            frame.subbands = 3 << (primary & 2) if wide else 1 << primary
         self.queue.append((self.chip.clock if at is None else at, frame))
         self.queue.sort(key=lambda q: q[0])
 

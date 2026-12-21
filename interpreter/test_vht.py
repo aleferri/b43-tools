@@ -1,0 +1,132 @@
+# SPDX-License-Identifier: GPL-2.0-only
+"""Exercise the experimental R6200 serializer without wl or a guest."""
+import struct
+import unittest
+import zlib
+
+import airport
+import core
+import rxe
+import txe
+import vchip
+
+AP = bytes.fromhex("020000436001")
+STA = bytes.fromhex("020000000002")
+
+
+def control(body):
+    return bytes(6) + body + struct.pack("<I", zlib.crc32(body))
+
+
+def ba(ssn, bitmap, tid=3, ra=AP, ta=STA):
+    return control(b"\x94\0\0\0" + ra + ta + struct.pack("<HHQ", tid << 12 | 4, ssn << 4, bitmap))
+
+
+def frame(sn, epoch=0, tid=3):
+    m = b"\x88\x02\0\0" + STA + AP + AP + struct.pack("<HH", sn << 4, tid) + bytes(33)
+    h = bytearray(txe.AC_TXH_LEN)
+    h[2], h[6] = epoch, txe.AC_MAC_AMPDU
+    struct.pack_into("<HHH", h, 14, len(m) + 4, 0x321, sn << 4)
+    h[24:26] = bytes.fromhex("c781")
+    h[30:36] = bytes.fromhex("f60780900200")
+    return bytes(h) + m
+
+
+def start(rev, frames, limit=64):
+    c = vchip.Chip([], core.for_corerev(rev), tx=(20, 10, 30), mhz=8, d11_ac=True)
+    t = c.txe
+    t.vht_offload = True
+    c.m.shm[0xa0 // 2] = 0xe02a
+    c.m.spr[txe.SPR_AQM_AGGPARAMS] = limit - 1
+    for f in frames:
+        t.tx_frame(1, f)
+    t.service(txe.SPR_TXE40_FIFO, txe.BMC_AGGREGATE | 1)
+    t.protected(1)
+    return c, t
+
+
+def advance(t):
+    t.chip.clock = t.deadline
+    t.tick()
+
+
+def cts(t):
+    t.chip.clock = t.exchange.end + 1
+    t.response(control(b"\xc4\0\0\0" + AP))
+    advance(t)
+
+
+class VhtTest(unittest.TestCase):
+    def test_selective_wrap_and_airport(self):
+        for rev in (40, 42):
+            c, t = start(rev, [frame(sn) for sn in (4095, 0, 2)])
+            cts(t)
+            wire = t.sent[-1][2]
+            members = list(txe.vht_members(wire))
+            self.assertEqual(len(members), 3)
+            self.assertEqual(len(wire) - 6, c.m.spr[txe.SPR_AQM_AGGLEN])
+            f = rxe.RxFrame(wire, ftype=3)
+            airport.AirPort.split(f)
+            self.assertEqual([f.data[6:], *f.behind], members)
+            c.clock = t.exchange.end
+            t.response(ba(4095, 9))
+            advance(t)
+            retry, = txe.vht_members(t.sent[-1][2])
+            self.assertEqual(retry[:-4], members[1][:1] + b"\x0a" + members[1][2:-4])
+            self.assertEqual(zlib.crc32(retry[:-4]), int.from_bytes(retry[-4:], "little"))
+            self.assertFalse(t.sent[-1][2][6] & 1)
+            c.clock = t.exchange.end
+            t.response(ba(0, 1))
+            advance(t)
+            self.assertEqual(t.status[-1].words[:7], (0x3218303, 4095, 0x304, 0, 1, 11, 0))
+            self.assertFalse(t.fifos[1])
+
+    def test_no_cts(self):
+        for rev in (40, 42):
+            c, t = start(rev, [frame(2)])
+            t.response(control(b"\xc4\0\0\0" + AP))  # too early
+            c.clock = t.exchange.end
+            t.response(control(b"\xc4\0\0\0" + STA))
+            advance(t)
+            self.assertFalse(t.sent or t.status)
+            self.assertEqual(len(t.fifos[1]), 1)
+
+    def test_invalid_ba_and_timeout(self):
+        for rev in (40, 42):
+            c, t = start(rev, [frame(1), frame(2)])
+            cts(t)
+            t.response(ba(1, 3))  # before TX end
+            c.clock = t.exchange.end
+            for bad in (ba(1, 3, 0), ba(1, 3, ra=STA), ba(1, 3, ta=AP),
+                        ba(64, 3), ba(1, 3)[:-1], ba(1, 3)[:-4] + bytes(4)):
+                t.response(bad)
+                self.assertEqual(t.exchange.state, "ba")
+            for _ in range(6):
+                advance(t)
+            self.assertEqual(len(t.sent), 3)
+            self.assertEqual(t.status[-1].words[:7], (0x3210203, 1, 6, 0, 1, 0, 0))
+            self.assertFalse(t.fifos[1])
+
+    def test_boundaries(self):
+        for rev in (40, 42):
+            _, t = start(rev, [frame(1), frame(2, 2)])
+            self.assertEqual(t.agg_mpdus, 1)
+            _, t = start(rev, [frame(1), frame(2)], 1)
+            self.assertEqual(t.agg_mpdus, 1)
+            for other in (frame(2, tid=4), frame(65), frame(1)):
+                _, t = start(rev, [frame(1), other])
+                self.assertIsNone(t.exchange)
+            _, t = start(rev, [frame(0), frame(63)])
+            cts(t)
+            t.chip.clock = t.exchange.end
+            t.response(ba(0, (1 << 63) | 1))
+            advance(t)
+            self.assertEqual(t.status[-1].words[5:7], (1, 1 << 31))
+
+    def test_default_engine_unchanged(self):
+        for rev in (40, 42):
+            self.assertIs(type(vchip.Chip([], core.for_corerev(rev)).txe), txe.TxEngine40)
+
+
+if __name__ == "__main__":
+    unittest.main()
