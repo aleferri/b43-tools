@@ -251,6 +251,10 @@ corerev 40+ `--txs-hold BITS` holds the BMCCmd commands with those bits
 for Consume in the middle of a status and for Aggregate before a send, the
 open ucode for neither.
 
+With `--wps PCAP` a WPS enrollee (`wps.py`, with python3-cryptography) waits
+for the push button of a driver's AP, takes its credential (M1 to M8, each
+message's authenticator checked) and writes the exchange's frames to PCAP.
+
 With `--ap` an AP (`accesspoint.py`) answers a driver's station on the
 virtual chip's air: probe responses, open authentication and association,
 ARP replies, the ACKs (a CTS to an RTS, whatever its flags), and beacons;

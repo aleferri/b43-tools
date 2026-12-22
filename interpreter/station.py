@@ -237,9 +237,10 @@ class Station:
             self.idle = True
         self.resume()
 
-    def send(self, mpdu, after_us, what, vht=False):
+    def send(self, mpdu, after_us, what, vht=False, group=False):
         """A legacy frame at 6 Mb/s or a VHT80 S-MPDU, after_us from now
-        or the end of the AP frame it answers, whichever is later."""
+        or the end of the AP frame it answers, whichever is later. One to a
+        group (a probe request) matches neither the AP nor its BSS."""
         if vht:
             # SU uplink, group 0, partial AID from the BSSID, MCS 0, one stream.
             aid = int.from_bytes(self.ap, "little") >> 39
@@ -249,7 +250,7 @@ class Station:
                             plcp_us=pre, air_us=whole, subbands=0xF)
             self.log("STA VHT80 S-MPDU MCS 0")
         else:
-            f = rxe.RxFrame(ofdm_plcp(mpdu) + mpdu, ra_match=True, bss_match=True)
+            f = rxe.RxFrame(ofdm_plcp(mpdu) + mpdu, ra_match=not group, bss_match=not group)
         self.chip.rxe.rx_frame(f, at=max(self.chip.clock, self.end) + self.us(after_us))
         self.log(f"STA {what} {len(mpdu)} bytes")
 
@@ -374,10 +375,7 @@ class Station:
         elif fc == FC_ASSOC_RESP and self.state == "assoc":
             status = struct.unpack_from("<H", body, 2)[0]
             self.log(f"STA associated, status {status}, AID {struct.unpack_from('<H', body, 4)[0] & 0x3FFF}")
-            self.state = "addba"
-            self.send(self.mgmt(FC_ACTION, bytes([CAT_BA, ADDBA_REQ, 1]) +
-                                struct.pack("<HHH", 64 << 6 | 2, 0, (self.data_seq + 1) << 4)),
-                      1000, "ADDBA request")
+            self.associated(status)
         elif fc == FC_ACTION and body[:2] == bytes([CAT_BA, ADDBA_RESP]) and self.state == "addba":
             status, params = struct.unpack_from("<HH", body, 3)
             self.log(f"STA ADDBA response, status {status}, parameters {params:#06x}")
@@ -390,6 +388,12 @@ class Station:
             self.state = "data"
             self.left = self.ppdus
             self.ppdu(self.chip.clock + self.us(1000))
+
+    def associated(self, status):
+        self.state = "addba"
+        self.send(self.mgmt(FC_ACTION, bytes([CAT_BA, ADDBA_REQ, 1]) +
+                            struct.pack("<HHH", 64 << 6 | 2, 0, (self.data_seq + 1) << 4)),
+                  1000, "ADDBA request")
 
     def member(self, mpdu, fc, role):
         """An MPDU of the AP's A-MPDU: its sequence number noted, the Block

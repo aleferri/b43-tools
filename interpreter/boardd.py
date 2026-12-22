@@ -47,6 +47,8 @@ options give none and the chip has one, and the PHY and radio registers the
 chip gives (backplane.CHIPS), or with --bus those of a bus file
 (busfile.py). With --station a station
 (station.py) joins the driver's AP on the virtual chip and uploads to it;
+with --wps one (wps.py) takes the credential of the AP whose WPS button is
+pressed;
 with --ap an AP (accesspoint.py) answers the driver's station; with --air
 the chip is a node on Revèrbd's air (airport.py). With
 --ssb-ids an SSB chip's cores identify themselves and reset (ssbagent.py).
@@ -55,6 +57,7 @@ the chip is a node on Revèrbd's air (airport.py). With
               [--chip NAME | --bus FILE] [--srom FILE] [--host-core ADDR]
               [--bar-size N] [--pcie-gen 1|2] [--d11 ADDR --corerev N [--d11-efw TRACE]]
               [--station MARK [--station-mcs N --station-bw 20|40 ...]]
+              [--wps PCAP]
               [--ap [--ap-ssid SSID --ap-wmm [TXOPS] --ap-brcm FLAGS ...]]
               [--air SOCKET --node NAME]
               [--report FILE]
@@ -78,6 +81,7 @@ import replay
 import ssbagent
 import station
 import vchip
+import wps
 
 PHY_VER, MACCONTROL = 0x3E0, 0x120
 # The bit the driver sets in the radio's address to read it, by PHY type:
@@ -213,6 +217,8 @@ def make_board(args, fallback):
                         ppdus=args.station_ppdus, members=args.station_members,
                         tcp=args.station_tcp, density=args.station_density,
                         arp=args.station_arp, vht=args.station_vht, loss=args.station_loss).attach(b)
+    if args.wps:
+        wps.Enrollee(chip, args.station_me, b.event, args.wps)
     if args.ssb_ids:
         ssbagent.wrap(b.cores, args.ssb_ids)
     if args.air:
@@ -282,6 +288,9 @@ def add_options(ap):
     ap.add_argument("--station-density", type=int, choices=range(8), default=5,
                     help="the minimum MPDU start spacing the station asks for, 802.11's "
                     "code (0 none, 5 4 us, 6 8 us; default 5)")
+    ap.add_argument("--wps", metavar="PCAP",
+                    help="with --d11: a WPS enrollee (wps.py) at --station-me, push button; "
+                    "the exchange's frames go to PCAP")
     ap.add_argument("--ampdu-lead", type=float, metavar="US",
                     help="how long before a member's tail ends the next member's fetch must "
                     "start, in the chip's A-MPDUs before corerev 40 (txe.py, a hypothesis; "
