@@ -246,7 +246,7 @@ class Core:
     rx_end_level: bool = False  # COND_RX_COMPLETE falls with the frame's push or drop
     irq_raise: tuple = ()   # (SPR a ucode write raises IRQ bits through, the IRQ SPR)
     gpt1_cond: int = None   # the condition GPT1's expiry raises, SPR_TXE0_STATUS bit 0 with it
-    tx_ctl_ends: bool = False   # SPR_TXE0_CTL bit 0 clears after a template's frame, or any with none queued
+    tx_ctl_ends: bool = False   # SPR_TXE0_CTL bit 0 clears after a frame that wants no response
     assumed: bool = False
 
 
