@@ -254,6 +254,9 @@ open ucode for neither.
 With `--wps PCAP` a WPS enrollee (`wps.py`, with python3-cryptography) waits
 for the push button of a driver's AP, takes its credential (M1 to M8, each
 message's authenticator checked) and writes the exchange's frames to PCAP.
+With `--join` (`wpa.py`) it then joins with that credential: the 4-way
+handshake, DHCP, ARP and ICMP echoes in CCMP frames, which the chip's crypto
+engine (`crypto.py`'s `CryptoEngine30`) decrypts and encrypts.
 
 With `--ap` an AP (`accesspoint.py`) answers a driver's station on the
 virtual chip's air: probe responses, open authentication and association,

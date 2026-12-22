@@ -81,6 +81,7 @@ import replay
 import ssbagent
 import station
 import vchip
+import wpa
 import wps
 
 PHY_VER, MACCONTROL = 0x3E0, 0x120
@@ -218,7 +219,7 @@ def make_board(args, fallback):
                         tcp=args.station_tcp, density=args.station_density,
                         arp=args.station_arp, vht=args.station_vht, loss=args.station_loss).attach(b)
     if args.wps:
-        wps.Enrollee(chip, args.station_me, b.event, args.wps)
+        (wpa.Client if args.join else wps.Enrollee)(chip, args.station_me, b.event, args.wps)
     if args.ssb_ids:
         ssbagent.wrap(b.cores, args.ssb_ids)
     if args.air:
@@ -291,6 +292,9 @@ def add_options(ap):
     ap.add_argument("--wps", metavar="PCAP",
                     help="with --d11: a WPS enrollee (wps.py) at --station-me, push button; "
                     "the exchange's frames go to PCAP")
+    ap.add_argument("--join", action="store_true",
+                    help="with --wps: the enrollee then joins with the credential (wpa.py), "
+                    "DHCP and ICMP echoes")
     ap.add_argument("--ampdu-lead", type=float, metavar="US",
                     help="how long before a member's tail ends the next member's fetch must "
                     "start, in the chip's A-MPDUs before corerev 40 (txe.py, a hypothesis; "
