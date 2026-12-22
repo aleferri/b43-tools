@@ -639,7 +639,10 @@ class TxEngine:
 
     def to_sent(self, clock, fifo, chunk, role):
         self.roles.append(role)
-        self.sent.append((clock, fifo, self.modified(chunk), self.chip.m.spr.get(SPR_TXE0_WM0, 0)))
+        data = self.modified(chunk)
+        if self.chip.crypto is not None and fifo != "tpl" and self.chip.hw.corerev < 40:
+            data = self.chip.crypto.send(data)
+        self.sent.append((clock, fifo, data, self.chip.m.spr.get(SPR_TXE0_WM0, 0)))
 
     def template_chunk(self):
         """TX_COUNT bytes of template RAM from the template TX pointer."""

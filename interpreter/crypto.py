@@ -77,6 +77,7 @@ TX_START = 0x0115                   # TX mode bit 4, start bit 8, AES
 SPR_TX_PROG, TX_PROG_STARTED = 0x262, 0x0008
 PROG_START, PROG_END = 0x0003, 0x0A0B
 FIFOCTL1_PAD = 0x0020
+PLCP_LEN, FCS_LEN, CCMP_LEN = 6, 4, 8
 
 
 def _aes_ecb(key):
@@ -202,23 +203,120 @@ class CryptoEngine:
         return bytes(out[2:] if pad else out)
 
 
+class CryptoEngine30:
+    """The CCMP engine up to corerev 39, as wl 5.100.96's ucode 641.2
+    programs it, a reading of the ucode:
+
+      SPR 0x1E1    the CCMP header's place, from the PLCP on (0x1E, 2 more
+                   with QoS, 4 with HT control: 0x084B..0x0851, 0x01BE)
+      the key port 0x0110, then the key's 8 words (0x0E9B, 0x0EA7)
+      WEP_CTL      0x8770 receiving (0x08A8), 0x1170 sending (0x051E): bit 4
+                   and the algorithm, 3, in bits 5..7; bit 15 reads 1 after
+                   a bad MIC, which the RX header takes (0x0A25)
+
+    A received frame is decrypted in place, the CCMP header and the MIC
+    kept; one sent is encrypted as it streams, and the MIC, which the host
+    leaves out, put behind it. TKIP and WEP frames stay as they are."""
+    IV, START, CCMP = 0x1E1, 0x0010, 3
+    RECEIVE, SEND = 0x8700, 0x1100
+
+    def __init__(self, chip):
+        self.chip = chip
+        self.key = chip.hw.crypto.key
+        self.watched = {SPR_WEP_CTL, self.key.ctl, self.key.data}
+        self.key_words, self.plain, self.tx_key = [], None, None
+        self.log = []               # (clock, event)
+
+    def written(self, n, old, new):
+        if n == self.key.ctl and new & self.key.start:
+            self.key_words = []
+        elif n == self.key.data:
+            self.key_words.append(new & 0xFFFF)
+        elif n == SPR_WEP_CTL:
+            self.plain = self.tx_key = None
+            if new & self.START and new >> 5 & 7 == self.CCMP and len(self.key_words) >= 8:
+                key = b"".join(w.to_bytes(2, "little") for w in self.key_words[:8])
+                at = self.chip.m.spr.get(self.IV, 0)
+                if new & 0xFF00 == self.RECEIVE:
+                    self.receive(key, at)
+                elif new & 0xFF00 == self.SEND:
+                    self.tx_key = key, at
+
+    def receive(self, key, at):
+        c, f = self.chip, self.chip.rxe.frame
+        if f is None:
+            return
+        header, end = at - PLCP_LEN, len(f.data) - FCS_LEN
+        body = ccmp_open(key, f.data[PLCP_LEN:end], header)
+        self.log.append((c.clock, f"CCMP receive, {'MIC good' if body is not None else 'bad MIC'}"))
+        if body is None:
+            c.m.spr[SPR_WEP_CTL] = c.m.spr.get(SPR_WEP_CTL, 0) | WEP_FAULT
+            return
+        head = at + CCMP_LEN
+        self.plain = f.data[:head] + body + f.data[head + len(body):]
+
+    def deliver(self, data, pad):
+        """The frame's bytes as the push hands them to the host."""
+        plain, self.plain = self.plain, None
+        return data if plain is None else plain[:len(data)]
+
+    def send(self, data):
+        """The PLCP and MPDU a FIFO's frame streams as."""
+        if self.tx_key is None:
+            return data
+        (key, at), self.tx_key = self.tx_key, None
+        self.log.append((self.chip.clock, "CCMP send"))
+        return data[:PLCP_LEN] + ccmp_seal(key, data[PLCP_LEN:], at - PLCP_LEN)
+
+
+def ccmp_aad(hdr):
+    """CCMP's additional authenticated data of a MAC header, without its
+    duration (802.11-2016 12.5.3.3.3)."""
+    data = hdr[0] >> 2 & 3 == 2
+    aad = bytearray(hdr)
+    if data:
+        aad[0] &= 0x8F              # subtype bits 4-6
+    aad[1] = aad[1] & 0xC7 | 0x40   # retry, power management, more data
+    aad[22] &= 0x0F                 # sequence control: the fragment number only
+    aad[23] = 0
+    if data and hdr[0] & 0x80:
+        qos = 24 + (6 if hdr[1] & 3 == 3 else 0)
+        aad[qos] &= 0x0F            # QoS control: the TID only
+        aad[qos + 1] = 0
+    return bytes(aad[:2] + aad[4:])
+
+
+def ccmp_seal(key, mpdu, hdr_len):
+    """An MPDU (no FCS), the MAC header, the CCMP header and the plaintext
+    body, encrypted and its MIC appended."""
+    from cryptography.hazmat.primitives.ciphers.aead import AESCCM
+    head = hdr_len + CCMP_LEN
+    nonce, _ = ccmp_nonce(bytes(mpdu[:head]))
+    return bytes(mpdu[:head]) + AESCCM(key, tag_length=8).encrypt(
+        nonce, bytes(mpdu[head:]), ccmp_aad(mpdu[:hdr_len]))
+
+
+def ccmp_open(key, mpdu, hdr_len):
+    """The plaintext body of a CCMP MPDU (no FCS), None with a bad MIC."""
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESCCM
+    head = hdr_len + CCMP_LEN
+    if len(mpdu) < head + 8:
+        return None
+    nonce, _ = ccmp_nonce(bytes(mpdu[:head]))
+    try:
+        return AESCCM(key, tag_length=8).decrypt(nonce, bytes(mpdu[head:]), ccmp_aad(mpdu[:hdr_len]))
+    except InvalidTag:
+        return None
+
+
 def ccmp_encrypt(key, mac_plain, pn):
     """An MPDU (no FCS) of plaintext body made CCMP: the header's protected
-    bit set, the CCMP header (key ID 0) after it, the body encrypted, the
-    8-byte MIC appended (802.11-2016 12.5.3). For tests."""
-    from cryptography.hazmat.primitives.ciphers.aead import AESCCM
+    bit set, the CCMP header (key ID 0) after it, then ccmp_seal()."""
     fc = mac_plain[0] | mac_plain[1] << 8 | 0x4000
     qos = fc & 0x0080 and (fc >> 2) & 3 == 2
     hl = 24 + (2 if qos else 0) + (6 if fc & 0x0300 == 0x0300 else 0)
-    hdr = bytearray(mac_plain[:hl]); hdr[0], hdr[1] = fc & 0xFF, fc >> 8
+    hdr = fc.to_bytes(2, "little") + bytes(mac_plain[2:hl])
     p = pn.to_bytes(6, "little")
     ccmp = bytes((p[0], p[1], 0, 0x20, p[2], p[3], p[4], p[5]))
-    nonce, _ = ccmp_nonce(bytes(hdr) + ccmp)
-    aad = bytearray(hdr)
-    aad[0] &= 0x8F if (fc >> 2) & 3 == 2 else 0xFF          # subtype bits 4-6 of a data frame
-    aad[1] &= 0xC7                                           # retry, power management, more data
-    aad[1] |= 0x40
-    aad[22] &= 0x0F; aad[23] = 0                              # sequence control: the fragment number only
-    if qos:
-        aad[hl - 2] &= 0x0F; aad[hl - 1] = 0                  # QoS control: the TID only
-    return bytes(hdr) + ccmp + AESCCM(key, tag_length=8).encrypt(nonce, bytes(mac_plain[hl:]), bytes(aad))
+    return ccmp_seal(key, hdr + ccmp + bytes(mac_plain[hl:]), hl)

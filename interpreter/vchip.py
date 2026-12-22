@@ -491,10 +491,12 @@ class Chip:
         return False
 
     def enable_crypto(self, pad_rule=None):
-        """The corerev 40+ RX crypto engine model (crypto.py): CCMP frames
-        the ucode starts the engine on reach the host decrypted."""
+        """The crypto engine model (crypto.py): CCMP frames the ucode starts
+        the engine on reach the host decrypted, and before corerev 40 the
+        host's reach the air encrypted."""
         import crypto
-        self.crypto = crypto.CryptoEngine(self, pad_rule)
+        self.crypto = crypto.CryptoEngine(self, pad_rule) if self.hw.corerev >= 40 \
+            else crypto.CryptoEngine30(self)
         self.watched |= self.crypto.watched
         return self.crypto
 
