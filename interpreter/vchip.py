@@ -941,12 +941,14 @@ class Chip:
         (0x0092, 0x0783); after a frame that wants no response it keeps it
         and naps until COND_TX_NOW with the next frame queued. A hypothesis
         on the hardware's IFS engine; with nothing queued (after a beacon)
-        a COND_TX_NOW stops the ucode's beacons here, and the profile's
-        tx_ctl_ends clears the bit."""
+        a COND_TX_NOW stops the ucode's beacons here, and after an ACK it
+        sends a frame the ucode has not set up: with the profile's
+        tx_ctl_ends the bit clears after both."""
         if not self.tx or self.txe is None or not self.m.spr.get(SPR_TXE0_CTL, 0) & 1 or \
                 any(p[1] == COND_TX_NOW for p in self.pending):
             return
-        if any(self.txe.fifos):
+        template = bool(self.txe.sent) and self.txe.sent[-1][1] == "tpl"
+        if any(self.txe.fifos) and not (self.hw.tx_ctl_ends and template):
             self.pending.append((self.steps + self.contention(self.m.spr.get(SPR_IFS_BKOFFDELAY, 0)),
                                  COND_TX_NOW))
         elif self.hw.tx_ctl_ends:
