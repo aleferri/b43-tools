@@ -245,7 +245,7 @@ class Station:
             # SU uplink, group 0, partial AID from the BSSID, MCS 0, one stream.
             aid = int.from_bytes(self.ap, "little") >> 39
             plcp = txe.vhtsig(0x200C00006 | aid << 13)
-            pre, whole = txe.vht80_us(plcp, len(mpdu))
+            pre, whole = txe.vht_us(plcp, len(mpdu))
             f = rxe.RxFrame(plcp + mpdu, ofdm=False, ftype=3, eof=True,
                             plcp_us=pre, air_us=whole, subbands=0xF)
             self.log("STA VHT80 S-MPDU MCS 0")

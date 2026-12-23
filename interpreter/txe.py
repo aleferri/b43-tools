@@ -1124,7 +1124,7 @@ class TxEngine40(TxEngine):
         """The PLCP of the rate the ucode sends at (rate_plcp()), the PSDU of
         frames (an A-MPDU for MPDUs of a block ack session, else the MPDU)
         and where each MPDU ends in it. With an HT-SIG the length is the
-        PSDU's; a VHT-SIG has none, and air() no time for it."""
+        PSDU's; a VHT-SIG has none (ppdu_air())."""
         plcp = bytearray(self.rate_plcp(frames))
         mpdus = [f[AC_TXH_LEN:] for f in frames]
         mpdus = [m + struct.pack("<I", zlib.crc32(m)) for m in mpdus]
@@ -1145,6 +1145,14 @@ class TxEngine40(TxEngine):
             return bytes(plcp)
         return htsig(plcp[0] & 0x7F, length, plcp[3] | (HTSIG2_AGGREGATE if aggregate else 0),
                      bool(plcp[0] & HTSIG1_BW40))
+
+    def ppdu_air(self, plcp, length):
+        """air() of a PPDU up to length bytes of its PSDU."""
+        c = self.chip
+        if c.m.spr.get(SPR_TXE0_PHY_CTL, 0) & PHY_CTL_ENC != ENC_VHT:
+            return self.air(self.plcp_len(plcp, length))
+        us = vht_us(plcp, length - AMPDU_DELIM) or (0, 0)
+        return tuple(int(t * c.mhz) for t in us)
 
     def psdu(self, data):
         """sent holds the PSDU whole, its FCS included."""
@@ -1187,7 +1195,7 @@ class TxEngine40(TxEngine):
             self.log.append((c.clock, f"FIFO {self.cur} -> PHY, {self.agg_mpdus} MPDU(s), "
                                       f"{len(psdu)} bytes"))
         plcp, _psdu, ends = self.on_ppdu
-        end = self.ppdu_start - c.clock + self.air(self.plcp_len(plcp, ends[min(k, len(ends) - 1)]))[1]
+        end = self.ppdu_start - c.clock + self.ppdu_air(plcp, ends[min(k, len(ends) - 1)])[1]
         _ifs, start, done = c.tx or (0, 0, 0)
         self.missed = False
         self.mpdu_launched = True
@@ -1390,15 +1398,24 @@ def vhtsig(signal):
     return (signal | sum(b << (34 + i) for i, b in enumerate(crc))).to_bytes(6, "little")
 
 
-def vht80_us(plcp, length):
-    """SU, BCC, no STBC. Approximate airtime using one encoder tail.
-    length counts the MPDU with its FCS, before its four-byte delimiter.
-    """
+VHT_TONES = {0: 52, 1: 108, 2: 234}     # data subcarriers by VHT-SIG-A1's width
+VHT_MCS = ((1, 1, 2), (2, 1, 2), (2, 3, 4), (4, 1, 2), (4, 3, 4), (6, 2, 3), (6, 3, 4), (6, 5, 6),
+           (8, 3, 4), (8, 5, 6))        # bits a subcarrier, coding rate
+
+
+def vht_us(plcp, length):
+    """(preamble, whole) air time in microseconds of a VHT PPDU at 20, 40 or
+    80 MHz from its VHT-SIG-A, SU without STBC, or None. Approximate airtime
+    using one encoder tail, with LDPC as well. length counts the MPDU with
+    its FCS, before its four-byte delimiter."""
     sig = int.from_bytes(plcp, "little")
     nss, mcs = 1 + (sig >> 10 & 7), sig >> 28 & 15
-    if sig & 3 != 2 or sig >> 4 & 63 not in (0, 63) or sig & (8 | 1 << 26) or nss > 3 or mcs > 9:
+    if sig & 3 not in VHT_TONES or sig >> 4 & 63 not in (0, 63) or sig & 8 or nss > 3 or mcs > 9:
         return None
-    bits = (117, 234, 351, 468, 702, 936, 1053, 1170, 1404, 1560)[mcs] * nss
+    bpsc, num, den = VHT_MCS[mcs]
+    bits, part = divmod(VHT_TONES[sig & 3] * bpsc * nss * num, den)
+    if part:
+        return None                     # no such rate (MCS 9 at 20 MHz but with three streams)
     pre = 36 + 4 * HT_LTFS[nss]
     symbols = -(-(22 + 8 * (length + 4)) // bits)
     return pre, pre + 4 * ((symbols * 9 + 9) // 10 if plcp[3] & 1 else symbols)
@@ -1493,7 +1510,7 @@ class TxEngine4360(TxEngine40):
             return
         phy = int.from_bytes(hdr[24:26], "little")
         plcp = vhtsig(int.from_bytes(self.rate_plcp(frames), "little"))
-        if not vht80_us(plcp, 0):
+        if not vht_us(plcp, 0):
             return
         seq = []
         first = hdr[AC_TXH_LEN:]
@@ -1631,10 +1648,10 @@ class TxEngine4360(TxEngine40):
 
     def air(self, chunk):
         if isinstance(chunk, VhtAggregate):
-            us = vht80_us(chunk[:PLCP_LEN], len(chunk) - PLCP_LEN - 4)
+            us = vht_us(chunk[:PLCP_LEN], len(chunk) - PLCP_LEN - 4)
             return tuple(int(t * self.chip.mhz) for t in us)
         if chunk and self.phy_ctl() & PHY_CTL_ENC == ENC_VHT:
-            us = vht80_us(chunk[:PLCP_LEN], len(chunk) - PLCP_LEN + FCS_LEN)
+            us = vht_us(chunk[:PLCP_LEN], len(chunk) - PLCP_LEN + FCS_LEN)
             return tuple(int(t * self.chip.mhz) for t in us) if us and self.chip.mhz else (0, 0)
         return super().air(chunk)
 
@@ -1711,7 +1728,7 @@ class TxEngine4360(TxEngine40):
             return None
         if enc == ENC_VHT:
             plcp = vhtsig(signal | spr.get(SPR_TXE40_SIG_EXT, 0) << 32)
-            if len(mpdu) + FCS_LEN > 4095 or not vht80_us(plcp, len(mpdu) + FCS_LEN):
+            if len(mpdu) + FCS_LEN > 4095 or not vht_us(plcp, len(mpdu) + FCS_LEN):
                 return None
             return fifo, plcp + mpdu
         if enc == ENC_HT:
@@ -1899,6 +1916,10 @@ class TxEngine65(TxEngine40):
 
     def phy_ctl(self):
         return self.on_ppdu_phy
+
+    def ppdu_air(self, plcp, length):
+        """TxEngine40's without VHT's, not tried on ucode65."""
+        return self.air(self.plcp_len(plcp, length))
 
     def launch(self, chunk, from_fifo):
         """A template's or shared memory's frame where SPR 0x093 or SPR 0x320's

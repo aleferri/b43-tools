@@ -176,6 +176,17 @@ class VhtTest(unittest.TestCase):
         self.assertNotIn(txe.COND_TXOP40, t.held())
         self.assertEqual(c.m.spr[txe.SPR_TXOP40], 0)
 
+    def test_airtime(self):
+        """N_DBPS of 802.11ac's rate tables, short GI symbols to 4 us."""
+        def sig(bw, nss, mcs, sgi=0):
+            return txe.vhtsig(bw | 63 << 4 | nss - 1 << 10 | sgi << 24 | mcs << 28)
+        for bw, nss, mcs, bits in ((2, 2, 9, 3120), (2, 3, 9, 4680), (1, 2, 9, 1440), (0, 1, 0, 26),
+                                   (0, 1, 8, 312), (0, 3, 9, 1040)):
+            pre, whole = txe.vht_us(sig(bw, nss, mcs), 1000)
+            self.assertEqual((pre, whole), (36 + 4 * txe.HT_LTFS[nss], pre + 4 * -(-8054 // bits)))
+        self.assertIsNone(txe.vht_us(sig(0, 1, 9), 1000))
+        self.assertEqual(txe.vht_us(sig(2, 2, 9, 1), 4000), (44, 44 + 4 * 10))
+
     def test_default_engine_unchanged(self):
         for rev in (40, 42):
             self.assertIs(type(vchip.Chip([], core.for_corerev(rev)).txe), txe.TxEngine40)
