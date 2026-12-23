@@ -7,6 +7,7 @@ import zlib
 import airport
 import core
 import rxe
+import station
 import txe
 import vchip
 
@@ -226,6 +227,14 @@ class VhtTest(unittest.TestCase):
         self.assertTrue(t.keeps_awake())
         c.m.spr[txe.SPR_TXE0_CTL] = 0x481D
         self.assertFalse(t.keeps_awake())
+
+    def test_station_streams(self):
+        for nss, mcs_map in ((1, 0xFFFE), (2, 0xFFFA), (3, 0xFFEA)):
+            c, _ = start(42, [])
+            s = station.Station(c, AP, STA, b"b43", 0, None, vht=True, nss=nss)
+            body = s.assoc_body()
+            at = body.index(b"\xbf\x0c") + 2
+            self.assertEqual(struct.unpack_from("<IHHHH", body, at), (0x03800022, mcs_map, 0, mcs_map, 0))
 
     def test_default_engine_unchanged(self):
         for rev in (40, 42):

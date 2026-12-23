@@ -217,7 +217,8 @@ def make_board(args, fallback):
                         args.station, b.event, mcs=args.station_mcs, bw40=args.station_bw == 40,
                         ppdus=args.station_ppdus, members=args.station_members,
                         tcp=args.station_tcp, density=args.station_density,
-                        arp=args.station_arp, vht=args.station_vht, loss=args.station_loss).attach(b)
+                        arp=args.station_arp, vht=args.station_vht, loss=args.station_loss,
+                        nss=args.station_nss).attach(b)
     if args.wps:
         (wpa.Client if args.join else wps.Enrollee)(chip, args.station_me, b.event, args.wps)
     if args.ssb_ids:
@@ -305,7 +306,9 @@ def add_options(ap):
     ap.add_argument("--station-loss", choices=("partial", "timeout", "exhaust"),
                     help="omit member two once, suppress one BA, or suppress every BA")
     ap.add_argument("--station-vht", action="store_true",
-                    help="advertise two VHT spatial streams to the AP")
+                    help="advertise VHT to the AP, --station-nss streams")
+    ap.add_argument("--station-nss", type=int, choices=(1, 2, 3), default=2,
+                    help="the VHT spatial streams of --station-vht (default 2)")
     traffic = ap.add_mutually_exclusive_group()
     traffic.add_argument("--station-arp", nargs=2, metavar=("ME", "AP"), type=socket.inet_aton,
                          help="ask the AP for its IPv4 address mapping after association")

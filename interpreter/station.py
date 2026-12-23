@@ -100,9 +100,9 @@ def ie(eid, body):
 class Station:
     def __init__(self, chip, ap, me, ssid, start, log, mcs=15, bw40=True, sgi=True,
                  ppdus=20, members=16, length=1500, gap_us=100, tcp=None, density=5,
-                 arp=None, vht=False, loss=None):
+                 arp=None, vht=False, loss=None, nss=2):
         self.chip, self.ap, self.me, self.ssid = chip, ap, me, ssid
-        self.arp, self.vht = arp, vht
+        self.arp, self.vht, self.nss = arp, vht, nss
         self.loss, self.received = loss, {}
         self.flow = ipflow.TcpFlow(tcp[0], tcp[1], 50000, tcp[2]) if tcp else None
         self.density = density      # the minimum MPDU start spacing it asks for: 2^(d - 3) us, none for 0
@@ -427,8 +427,10 @@ class Station:
         ext = ie(50, bytes([0x30, 0x48, 0x60, 0x6C]))
         mcs_set = bytes([0xFF, 0xFF] + [0] * 10 + [0x01, 0, 0, 0])
         ht = ie(45, struct.pack("<HB", HT_CAP, AMPDU_PARAMS | self.density << 2) + mcs_set + bytes(2 + 4 + 1))
-        # Short GI at 80 MHz, MCS 0..9 on each of two streams, Rx and Tx.
-        vht = ie(191, struct.pack("<IHHHH", 0x20, 0xFFFA, 0, 0xFFFA, 0)) if self.vht else b""
+        # MPDUs of 11454 bytes, short GI at 80 MHz, A-MPDUs of 1 MiB, MCS 0..9
+        # on each stream, Rx and Tx.
+        mcs_map = 0xFFFF & ~sum(1 << 2 * n for n in range(self.nss))
+        vht = ie(191, struct.pack("<IHHHH", 0x03800022, mcs_map, 0, mcs_map, 0)) if self.vht else b""
         wmm = ie(221, bytes([0x00, 0x50, 0xF2, 0x02, 0x00, 0x01, 0x00]))
         return struct.pack("<HH", 0x0421, 10) + ie(0, self.ssid) + rates + ext + ht + vht + wmm
 
