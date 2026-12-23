@@ -449,6 +449,11 @@ class TxEngine:
         c = self.chip
         return (c.tx[2] if c.tx else 0) + self.hold() + self.air(chunk)[1]
 
+    def contention(self, ifs):
+        """PSM instructions from TXE0_CTL bit 0 to COND_TX_NOW, ifs the
+        model's delay (vchip's tx)."""
+        return ifs
+
     def launch(self, chunk, from_fifo):
         """The TX engine conditions of a frame handed to the PHY now."""
         c = self.chip
@@ -747,10 +752,15 @@ TOE_EPOCH = 0x02                # in its byte 2, wl's TOE_F2_EPOCH
 AC_MAC_AMPDU = 0x0040           # b43_txhdr_ac mac_ctl_lo
 SPR_TXE40_LENCALC, SPR_TXE40_LENCALC_OUT = 0x220, 0x225
 AC_TXH_LEN = 128                # b43_txhdr_ac, the offload header included
-AIFS_US = 16 + 2 * 9            # SIFS and AIFSN 2 short slots; no backoff modelled
+AIFS_US = 16 + 2 * 9            # SIFS and AIFSN 2 short slots, with no backoff
+SPR_IFS_BKOFFDELAY = 0x145
 COND_TX_NOW = 0x20
 TXE40_AUX_MODE, TXE40_AUX_BLOCK = 0x00E0, 0x00C0  # 0x0060 from the initvals sends
 TXE40_CTL_QUEUED = 0x0C01      # TXE0_CTL bits of a queued frame's contention (0x4C1D)
+# TXE0_CTL of a queued frame: 0x481D (BE; 784.2 0x4C1D), 0x481B (VO) to contend; 0x4001,
+# which ucode42 writes inside a TXOP (928.10005 0x03F0) and after an MBURST
+# frame, to send it a SIFS after the last response
+TXE40_CTL_CONTEND = 0x0800
 # A TXOP: ucode42 writes its AC's limit in us to SPR 0x115 (928.10005 0x058B)
 # and 0 to end it (0x02A1). It tests condition 0x28 for being in one, then
 # ends it if the next exchange is longer than SPR 0x115 (0x03DA) and holds an
@@ -832,7 +842,7 @@ class TxEngine40(TxEngine):
       PHY: ucode42 (832.127, 928.10005) sets the offset alone for it and
       reads the frame's header in shared memory after it. COND_TX_BUSY
       while either lasts.
-    - AIFS after a hand-over COND_TX_NOW, only with bit 0 of TXE0_CTL set
+    - The contention (contention()) after a hand-over COND_TX_NOW, only with bit 0 of TXE0_CTL set
       (0x4001) and not with TXE_AUX bits 5..7 at corerev 30's 0x00C0, which
       blocks TX on the RT-AC56U where the initvals' 0x0060 sends; at which
       step the hardware stops is not known. The ucode starts each MPDU with
@@ -913,11 +923,27 @@ class TxEngine40(TxEngine):
             spr[SPR_TXE0_CTL] = spr.get(SPR_TXE0_CTL, 0) & ~1
         return super().due(sel)
 
-    def contend(self):
-        """AIFS, then COND_TX_NOW for the frame handed over."""
+    def contention(self, ifs):
+        """PSM instructions to the COND_TX_NOW of the frame handed over, from
+        the end of the last one on the air: a SIFS and with
+        TXE40_CTL_CONTEND the slots of SPR_IFS_BKOFFDELAY, where ucode42
+        writes its queue's AIFSN and backoff, the RNG masked by the window
+        (928.10005 0x12E2..0x12E5). ifs with none handed over."""
         c = self.chip
-        self.tx_now = (c.steps + AIFS_US * c.mhz, COND_TX_NOW)
-        c.pending.append(self.tx_now)
+        spr = c.m.spr
+        if self.mpdus_sent >= self.agg_mpdus or not c.mhz:
+            return ifs
+        gap = c.sifs_us()
+        if spr.get(SPR_TXE0_CTL, 0) & TXE40_CTL_CONTEND:
+            gap += c.slot_us() * spr.get(SPR_IFS_BKOFFDELAY, 2)
+        idle = max(c.rxe.ended or 0, self.air_span[1] if self.air_span else 0)
+        return max(1, int(idle + gap * c.mhz) - c.clock)
+
+    def contend(self):
+        """The contention, then COND_TX_NOW for the frame handed over."""
+        c = self.chip
+        self.tx_now = (c.steps + self.contention(0), COND_TX_NOW)
+        c.pending = [p for p in c.pending if p[1] != COND_TX_NOW] + [self.tx_now]
         self.withdrawn = False
 
     def txop_end(self):
@@ -1951,6 +1977,10 @@ class TxEngine65(TxEngine40):
     def ppdu_air(self, plcp, length):
         """TxEngine40's without VHT's, not tried on ucode65."""
         return self.air(self.plcp_len(plcp, length))
+
+    def contention(self, ifs):
+        """ucode65 contends in software, its own backoff in SPR 0x145."""
+        return ifs or int(AIFS_US * self.chip.mhz)
 
     def launch(self, chunk, from_fifo):
         """A template's or shared memory's frame where SPR 0x093 or SPR 0x320's

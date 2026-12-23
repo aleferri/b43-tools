@@ -206,6 +206,19 @@ class VhtTest(unittest.TestCase):
         self.assertEqual(done[1] - c.steps, at + t.air(wire)[1] + c.tx[2] - c.clock)
         self.assertLessEqual(done[0], done[1])
 
+    def test_contention(self):
+        """A SIFS after the response inside a burst, else the slots of
+        SPR_IFS_BKOFFDELAY besides."""
+        c, t = start(42, [frame(1), frame(2)])
+        c.clock = c.rxe.ended = 1000
+        c.m.spr[txe.SPR_IFS_BKOFFDELAY] = 7
+        c.m.spr[txe.SPR_TXE0_CTL] = 0x4001
+        self.assertEqual(t.contention(20), c.sifs_us() * c.mhz)
+        c.m.spr[txe.SPR_TXE0_CTL] = 0x481D
+        self.assertEqual(t.contention(20), (c.sifs_us() + 7 * 9) * c.mhz)
+        t.mpdus_sent = t.agg_mpdus
+        self.assertEqual(t.contention(20), 20)
+
     def test_default_engine_unchanged(self):
         for rev in (40, 42):
             self.assertIs(type(vchip.Chip([], core.for_corerev(rev)).txe), txe.TxEngine40)

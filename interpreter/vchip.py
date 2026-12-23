@@ -850,7 +850,8 @@ class Chip:
                 self.pending = [p for p in self.pending if p[1] != COND_TX_NOW]
             elif not old & 1 or not (self.launched or
                                      any(p[1] == COND_TX_NOW for p in self.pending)):
-                self.pending.append((self.steps + ifs, COND_TX_NOW))
+                delay = ifs if self.txe is None else self.txe.contention(ifs)
+                self.pending.append((self.steps + delay, COND_TX_NOW))
         elif self.hw.tx_go and loc == ("spr", self.hw.tx_go.spr) and \
                 new & self.hw.tx_go.bits == self.hw.tx_go.bits:
             if self.txe is None:
@@ -930,9 +931,11 @@ class Chip:
     def contention(self, backoff):
         """PSM instructions of DIFS and `backoff` slots, the slot time from
         SPR_IFS_SLOT as b43_set_slot_time() writes it."""
+        return (self.sifs_us() + (2 + backoff) * self.slot_us()) * self.mhz
+
+    def slot_us(self):
         slot = self.m.spr.get(SPR_IFS_SLOT, 0) - IFS_SLOT_BASE
-        slot = slot if 0 < slot < 64 else 9
-        return (self.sifs_us() + (2 + backoff) * slot) * self.mhz
+        return slot if 0 < slot < 64 else 9
 
     def tx_rearm(self):
         """The end of the chip's own frame, or a frame queued while none is
