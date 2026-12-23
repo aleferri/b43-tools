@@ -822,8 +822,11 @@ class TxEngine40(TxEngine):
       (0x02F6). A write of SPR 0x093 with
       bit 15 copies SPR 0x095 bytes of a frame, from offset 0 or with bit 7
       from the byte offset in SPR 0x094, to shared memory at byte address
-      SPR 0x097: of the next frame to hand over, or with bit 10 of the one
-      handed over last. COND_TX_BUSY while it lasts.
+      SPR 0x097, of the next frame to hand over. With bit 10, written
+      before each MPDU's send, they are the one handed over last's, for the
+      PHY: ucode42 (832.127, 928.10005) sets the offset alone for it and
+      reads the frame's header in shared memory after it. COND_TX_BUSY
+      while either lasts.
     - AIFS after a hand-over COND_TX_NOW, only with bit 0 of TXE0_CTL set
       (0x4001) and not with TXE_AUX bits 5..7 at corerev 30's 0x00C0, which
       blocks TX on the RT-AC56U where the initvals' 0x0060 sends; at which
@@ -1014,25 +1017,26 @@ class TxEngine40(TxEngine):
                   spr.get(SPR_TXE40_COUNT, 0), spr.get(SPR_TXE40_SHM, 0), value)
 
     def copy(self, fifo, start, count, addr, value):
-        """count bytes of FIFO's frame from start to SHM byte address addr,
-        for the command value: of the frame fetched next, or with
-        TXE40_SENDING of the one being sent."""
+        """count bytes of FIFO's frame fetched next from start to SHM byte
+        address addr, for the command value; with TXE40_SENDING of the one
+        being sent, to the PHY."""
         c = self.chip
         q = self.fifos[fifo] if fifo is not None and fifo < FIFOS else []
         if not q:
             return
-        k = self.fetched[fifo] - 1 if value & TXE40_SENDING else self.next_frame(fifo)
+        sending = value & TXE40_SENDING
+        k = self.fetched[fifo] - 1 if sending else self.next_frame(fifo)
         # the offload header is not in what the ucode copies: it reads the
         # chanspec 6 bytes in (0x02B3)
         frame = q[max(0, min(k, len(q) - 1))][TOE_LEN:]
         chunk = frame[start:start + count]
         shm = c.m.shm
-        for i in range(0, len(chunk), 2):
+        for i in range(0, 0 if sending else len(chunk), 2):
             w = chunk[i] | (chunk[i + 1] << 8 if i + 1 < len(chunk) else 0)
             shm[((addr + i) >> 1) & (len(shm) - 1)] = w
         self.busy_until = c.clock + c.rxe._clock(1 + len(chunk) / COPY_BYTES_PER_US)
-        self.log.append((c.clock, f"FIFO {fifo} [{start}:+{count}] -> SHM {addr:#06x}, "
-                                  f"command {value:#06x}"))
+        to = "the PHY" if sending else f"SHM {addr:#06x}"
+        self.log.append((c.clock, f"FIFO {fifo} [{start}:+{count}] -> {to}, command {value:#06x}"))
 
     def bmc(self, value, fifo=None):
         """A BMCCmd command: its bits read as clear once it is done."""

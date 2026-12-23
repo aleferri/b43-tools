@@ -153,6 +153,15 @@ class VhtTest(unittest.TestCase):
         t.service(txe.SPR_TXE40_FIFO, txe.BMC_GO | txe.BMC_CONSUME | 1)
         self.assertEqual((t.fifos[1], spr[txe.SPR_TXE40_FIFO_RDY]), ([], 0))
 
+    def test_read_for_the_phy(self):
+        """The read before a send leaves the header's copy in shared memory."""
+        c, t = start(42, [frame(1)])
+        c.m.shm[0x674:0x676] = [0x1234, 0x5678]
+        t.copy(1, 124, 4, 0xCE8, txe.TXE40_GO | txe.TXE40_FROM_OFFSET | txe.TXE40_SENDING)
+        self.assertEqual(list(c.m.shm[0x674:0x676]), [0x1234, 0x5678])
+        t.copy(1, 124, 4, 0xCE8, txe.TXE40_GO | txe.TXE40_FROM_OFFSET)
+        self.assertEqual(c.m.shm[0x674], 0x0288)
+
     def test_default_engine_unchanged(self):
         for rev in (40, 42):
             self.assertIs(type(vchip.Chip([], core.for_corerev(rev)).txe), txe.TxEngine40)
