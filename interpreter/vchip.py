@@ -945,8 +945,12 @@ class Chip:
         on the hardware's IFS engine; with nothing queued (after a beacon)
         a COND_TX_NOW stops the ucode's beacons here. 641.2 has no other
         frame set up then: with the profile's tx_ctl_ends the bit clears
-        after a frame that wants no response."""
-        if not self.tx or self.txe is None or not self.m.spr.get(SPR_TXE0_CTL, 0) & 1 or \
+        after a frame that wants no response. From corerev 40 to 63
+        (TxEngine.REARMS) only a hand-over starts it: here ucode42 sent an
+        A-MPDU again at a COND_TX_NOW that one of its MPDUs' COND_TX_DONE had
+        started, and one it had not handed over at a frame queued meanwhile."""
+        if not self.tx or self.txe is None or not self.txe.REARMS or \
+                not self.m.spr.get(SPR_TXE0_CTL, 0) & 1 or \
                 any(p[1] == COND_TX_NOW for p in self.pending):
             return
         if self.hw.tx_ctl_ends and self.txe.ack_due is None:

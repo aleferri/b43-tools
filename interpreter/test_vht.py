@@ -123,6 +123,18 @@ class VhtTest(unittest.TestCase):
             advance(t)
             self.assertEqual(t.status[-1].words[5:7], (1, 1 << 31))
 
+    def test_one_contention(self):
+        """Neither a frame queued nor an MPDU's end starts a contention with
+        TXE0_CTL bit 0 set."""
+        c, t = start(42, [frame(1), frame(2)])
+        c.pending.clear()
+        c.m.spr[txe.SPR_TXE0_CTL] = 0x481D
+        t.tx_frame(1, frame(3))
+        c.tx_rearm()
+        self.assertFalse(c.pending)
+        t.due(vchip.COND_TX_NOW)
+        self.assertEqual(c.m.spr[txe.SPR_TXE0_CTL], 0x481C)
+
     def test_default_engine_unchanged(self):
         for rev in (40, 42):
             self.assertIs(type(vchip.Chip([], core.for_corerev(rev)).txe), txe.TxEngine40)

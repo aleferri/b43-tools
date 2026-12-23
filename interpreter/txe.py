@@ -346,6 +346,7 @@ class StatusFifo:
 class TxEngine:
     TXS_REGS = XMITSTAT_REGS
     WATCHED = WATCHED
+    REARMS = True                   # a frame's end and a queued one start the contention (vchip's tx_rearm())
 
     def __init__(self, chip):
         self.chip = chip
@@ -863,6 +864,7 @@ class TxEngine40(TxEngine):
     SEND_CLEARS = TXE40_GO          # SPR 0x320's bits the engine clears when it takes a send
     AQM = AQM40
     BMC = SPR_TXE40_FIFO            # BMCCmd, the SPR whose bits read clear when done
+    REARMS = False                  # the hand-over starts it (contend())
 
     def __init__(self, chip):
         super().__init__(chip)
@@ -886,6 +888,15 @@ class TxEngine40(TxEngine):
         self.mpdu_launched = False  # the last SPR 0x320 write started an MPDU (launch())
         self.bcn_taken = 0          # the beacon template whose valid bit the ucode cleared last
         chip.m.spr.update(self.REGS150)
+
+    def due(self, sel):
+        if sel == COND_TX_NOW:
+            # the contention won ends it, as ucode65's: ucode42 looks for the next
+            # frame with TXE0_CTL bit 0 clear (928.10005 0x00FC) and clears it
+            # only after a response
+            spr = self.chip.m.spr
+            spr[SPR_TXE0_CTL] = spr.get(SPR_TXE0_CTL, 0) & ~1
+        return super().due(sel)
 
     def contend(self):
         """AIFS, then COND_TX_NOW for the frame handed over."""
@@ -1793,6 +1804,7 @@ class TxEngine65(TxEngine40):
     SEND_CLEARS = 0
     AQM = AQM65
     BMC = None
+    REARMS = True
 
     def __init__(self, chip):
         super().__init__(chip)
