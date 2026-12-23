@@ -187,6 +187,25 @@ class VhtTest(unittest.TestCase):
         self.assertIsNone(txe.vht_us(sig(0, 1, 9), 1000))
         self.assertEqual(txe.vht_us(sig(2, 2, 9, 1), 4000), (44, 44 + 4 * 10))
 
+    def test_mpdu_by_mpdu(self):
+        """A send per MPDU, no RTS: one PPDU, the MPDUs' ends on the air."""
+        c, t = start(42, [frame(1), frame(2)])
+        t.exchange = t.deadline = None
+        spr = c.m.spr
+        signal = int.from_bytes(frame(1)[30:36], "little")
+        spr.update({txe.SPR_TXE0_PHY_CTL: 0x0147, txe.SPR_TXE40_SEND: txe.TXE40_SEND_FRAME,
+                    txe.SPR_TXE40_SIG_LO: signal & 0xFFFF, txe.SPR_TXE40_SIG_HI: signal >> 16 & 0xFFFF,
+                    txe.SPR_TXE40_SIG_EXT: signal >> 32})
+        c.pending.clear()
+        for _ in range(3):
+            t.launch(b"", True)
+        (at, fifo, wire, _wm0), = t.sent
+        self.assertEqual((fifo, len(list(txe.vht_members(wire)))), (1, 2))
+        done = [steps for steps, sel in c.pending if sel == txe.COND_TX_DONE]
+        self.assertEqual(len(done), 2)
+        self.assertEqual(done[1] - c.steps, at + t.air(wire)[1] + c.tx[2] - c.clock)
+        self.assertLessEqual(done[0], done[1])
+
     def test_default_engine_unchanged(self):
         for rev in (40, 42):
             self.assertIs(type(vchip.Chip([], core.for_corerev(rev)).txe), txe.TxEngine40)

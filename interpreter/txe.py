@@ -1146,6 +1146,10 @@ class TxEngine40(TxEngine):
         return htsig(plcp[0] & 0x7F, length, plcp[3] | (HTSIG2_AGGREGATE if aggregate else 0),
                      bool(plcp[0] & HTSIG1_BW40))
 
+    def wire(self, plcp, psdu):
+        """A PPDU for sent."""
+        return plcp + psdu
+
     def ppdu_air(self, plcp, length):
         """air() of a PPDU up to length bytes of its PSDU."""
         c = self.chip
@@ -1189,8 +1193,10 @@ class TxEngine40(TxEngine):
             self.on_ppdu_phy = c.m.spr.get(SPR_TXE0_PHY_CTL, 0)
             self.ppdu_start = c.clock + self.hold()
             plcp, psdu, _ends = self.on_ppdu
+            air = self.ppdu_air(plcp, len(psdu))[1]
+            self.air_span = (self.ppdu_start, self.ppdu_start + air) if air else None
             self.roles.append(None)
-            self.sent.append((self.ppdu_start, self.cur, plcp + psdu,
+            self.sent.append((self.ppdu_start, self.cur, self.wire(plcp, psdu),
                               c.m.spr.get(SPR_TXE0_WM0, 0)))
             self.log.append((c.clock, f"FIFO {self.cur} -> PHY, {self.agg_mpdus} MPDU(s), "
                                       f"{len(psdu)} bytes"))
@@ -1458,6 +1464,9 @@ class TxEngine4360(TxEngine40):
     SIGNAL and HT-SIG count the FCS. With vht_offload the queued
     VHT frames also go on air after an addressed CTS. This continuation,
     the retry budget and status construction are model assumptions.
+    A VHT A-MPDU that 832.127's or 928.10005's PSM sends MPDU by MPDU, with
+    no RTS, is TxEngine40's (launch_mpdu()), at the signal of the serializer;
+    its response and status are the PSM's.
     The host writes real DMA descriptors and reads the simulated TX statuses.
     """
 
@@ -1740,8 +1749,30 @@ class TxEngine4360(TxEngine40):
             return None
         return fifo, (signal & 0x1FFFF).to_bytes(PLCP_LEN, "little") + mpdu
 
+    def vht_ampdu(self):
+        """Whether the PSM sends MPDUs of the VHT A-MPDU handed over."""
+        q = self.fifos[self.cur] if self.cur is not None and self.cur < FIFOS else []
+        return bool(q) and self.exchange is None and self.phy_ctl() & PHY_CTL_ENC == ENC_VHT \
+            and bool(q[0][6] & AC_MAC_AMPDU)
+
+    def ppdu(self, frames):
+        plcp, psdu, ends = super().ppdu(frames)
+        if self.vht_ampdu():
+            spr = self.chip.m.spr
+            plcp = vhtsig(spr.get(SPR_TXE40_SIG_LO, 0) | spr.get(SPR_TXE40_SIG_HI, 0) << 16 |
+                          spr.get(SPR_TXE40_SIG_EXT, 0) << 32)
+        return plcp, psdu, ends
+
+    def wire(self, plcp, psdu):
+        self.formats.append(self.phy_ctl())
+        return VhtAggregate(plcp + psdu)
+
     def launch(self, chunk, from_fifo):
         command = self.chip.m.spr.get(SPR_TXE40_SEND, 0)
+        if command == TXE40_SEND_FRAME and self.vht_ampdu():
+            if not self.launch_mpdu():
+                self.log.append((self.chip.clock, f"send with no MPDU handed over, FIFO {self.cur}"))
+            return
         frame = self.serialize(command)
         self.tx_airtime = 0
         if frame:
