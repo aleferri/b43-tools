@@ -219,6 +219,14 @@ class VhtTest(unittest.TestCase):
         t.mpdus_sent = t.agg_mpdus
         self.assertEqual(t.contention(20), 20)
 
+    def test_awake_with_a_queue(self):
+        c, t = start(42, [frame(1)])
+        self.assertFalse(t.keeps_awake())       # handed over
+        t.fetched[1] = 0
+        self.assertTrue(t.keeps_awake())
+        c.m.spr[txe.SPR_TXE0_CTL] = 0x481D
+        self.assertFalse(t.keeps_awake())
+
     def test_default_engine_unchanged(self):
         for rev in (40, 42):
             self.assertIs(type(vchip.Chip([], core.for_corerev(rev)).txe), txe.TxEngine40)

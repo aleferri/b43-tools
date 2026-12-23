@@ -428,6 +428,10 @@ class TxEngine:
     def no_response(self):
         self.missed = True
 
+    def keeps_awake(self):
+        """Whether the PSM does not stop on nap."""
+        return False
+
     def air(self, chunk):
         """(preamble, whole) air time of chunk in PSM instructions, (0, 0)
         if not known."""
@@ -1286,6 +1290,16 @@ class TxEngine40(TxEngine):
     def agg_limits(self):
         """The most MPDUs and bytes of an aggregate (None: no limit)."""
         return (self.chip.m.spr.get(self.AQM.aggparams, 0) & 0x3F) + 1, None
+
+    def keeps_awake(self):
+        """With a FIFO ready, none contending and none in flight, a hypothesis:
+        ucode 928.10005 naps so at the end of a beacon (0x0015). It writes
+        0x7360, 0x0001, 0x730F and 0x0E57 to SPR 0x05C..0x05F before, which
+        look like what wakes it; 832.127 writes none and looks at the FIFOs
+        before it naps."""
+        spr = self.chip.m.spr
+        return bool(spr.get(SPR_TXE0_STATUS, 0) & TXE0_STATUS_FRAME) and self.HOLDS_READY \
+            and not spr.get(SPR_TXE0_CTL, 0) & 1 and not any(self.fetched)
 
     def no_response(self):
         super().no_response()

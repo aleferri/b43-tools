@@ -1217,6 +1217,8 @@ class Chip:
             return          # an event raised since the ucode last tested it
         if rxe.COND_RX_COMPLETE in self.rxe.levels:
             return
+        if self.txe is not None and self.txe.keeps_awake():
+            return
         self.napping = True
         self.nap_events = frozenset(self.events | self.rxe.levels)
         max_nap = self.m.spr.get(SPR_MAX_NAP, 0)
