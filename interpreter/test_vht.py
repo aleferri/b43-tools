@@ -135,6 +135,24 @@ class VhtTest(unittest.TestCase):
         t.due(vchip.COND_TX_NOW)
         self.assertEqual(c.m.spr[txe.SPR_TXE0_CTL], 0x481C)
 
+    def test_ready_and_offered_again(self):
+        """AQMFifoReady holds until Consume; a hand-over not sent and one with
+        no response are handed over again."""
+        _, t = start(42, [frame(1), frame(2)])
+        spr = t.chip.m.spr
+        self.assertEqual(spr[txe.SPR_TXE40_FIFO_RDY], 2)
+        t.service(txe.SPR_TXE40_FIFO, txe.BMC_AGGREGATE | 1)
+        self.assertEqual((t.agg_mpdus, t.fetched[1]), (2, 2))
+        t.mpdus_sent = 2
+        t.no_response()
+        self.assertEqual(t.next_frame(1), 0)
+        t.service(txe.SPR_TXE40_FIFO, txe.BMC_AGGREGATE | 1)
+        self.assertEqual((t.agg_mpdus, t.fetched[1]), (2, 2))
+        for i in range(4):
+            spr[txe.SPR_AQM_RCVDBA + i] = 0xFFFF
+        t.service(txe.SPR_TXE40_FIFO, txe.BMC_GO | txe.BMC_CONSUME | 1)
+        self.assertEqual((t.fifos[1], spr[txe.SPR_TXE40_FIFO_RDY]), ([], 0))
+
     def test_default_engine_unchanged(self):
         for rev in (40, 42):
             self.assertIs(type(vchip.Chip([], core.for_corerev(rev)).txe), txe.TxEngine40)

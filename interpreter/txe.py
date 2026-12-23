@@ -422,8 +422,11 @@ class TxEngine:
             if not any(e == "plcp" for _, e in c.rxe.log[self.ack_rx:]):
                 c.events.add(COND_RX_RSPTMOUT)
                 c.napping = False
-                self.missed = True
+                self.no_response()
                 self.log.append((c.clock, "no ACK: response timeout"))
+
+    def no_response(self):
+        self.missed = True
 
     def air(self, chunk):
         """(preamble, whole) air time of chunk in PSM instructions, (0, 0)
@@ -865,6 +868,7 @@ class TxEngine40(TxEngine):
     AQM = AQM40
     BMC = SPR_TXE40_FIFO            # BMCCmd, the SPR whose bits read clear when done
     REARMS = False                  # the hand-over starts it (contend())
+    HOLDS_READY = True              # AQMFifoReady keeps a FIFO whose frames are in flight
 
     def __init__(self, chip):
         super().__init__(chip)
@@ -873,6 +877,7 @@ class TxEngine40(TxEngine):
         self.slot = 0               # its next 16-bit slot
         self.halves = [None] * 16   # the status entry, two packages of 8 halves
         self.marked = [set() for _ in range(FIFOS)]  # in-flight MPDUs a response acknowledged
+        self.unanswered = [False] * FIFOS   # a FIFO's hand-over went out and had no response
         self.acked = 0              # the MPDUs the last block ack update acknowledged, a bitmap
         self.tried = 0              # the MPDUs in flight at the last consume
         self.frame_read = False     # a read of the frame being sent (TXE40_SENDING) issued, not yet sent
@@ -885,6 +890,7 @@ class TxEngine40(TxEngine):
         self.ppdu_start = None      # the clock it goes on the air
         self.agg_mpdus = 0          # the MPDUs of the last hand-over
         self.mpdus_sent = 0         # and those of them sent
+        self.offered = None         # and its FIFO
         self.mpdu_launched = False  # the last SPR 0x320 write started an MPDU (launch())
         self.bcn_taken = 0          # the beacon template whose valid bit the ucode cleared last
         chip.m.spr.update(self.REGS150)
@@ -909,12 +915,13 @@ class TxEngine40(TxEngine):
         spr = self.chip.m.spr
         rdy, waiting = 0, 0
         for n, q in enumerate(self.fifos):
-            left = len(q) - self.fetched[n]
+            left = len(q) - (0 if self.HOLDS_READY else self.fetched[n])
             if left > 0:
                 rdy |= 1 << n
                 waiting += left
-        # the frames not yet handed over: after one is, the ucode's scheduler
-        # would otherwise take the same frame again
+        # the frames not yet consumed: 928.10005 compares AQMFifoReady with
+        # its value at the hand-over and takes the frame back once it changed
+        # (0x01E6..0x01E9). ucode65's, those not yet handed over
         spr[self.AQM.fifo_rdy] = spr.get(self.AQM.fifo_rdy, 0) & ~0xFF | rdy
         # a hypothesis: the DMA descriptors waiting, two a frame (header, body)
         spr[self.AQM.descs] = 2 * waiting
@@ -1014,7 +1021,7 @@ class TxEngine40(TxEngine):
         q = self.fifos[fifo] if fifo is not None and fifo < FIFOS else []
         if not q:
             return
-        k = self.fetched[fifo] - 1 if value & TXE40_SENDING else self.fetched[fifo]
+        k = self.fetched[fifo] - 1 if value & TXE40_SENDING else self.next_frame(fifo)
         # the offload header is not in what the ucode copies: it reads the
         # chanspec 6 bytes in (0x02B3)
         frame = q[max(0, min(k, len(q) - 1))][TOE_LEN:]
@@ -1208,8 +1215,25 @@ class TxEngine40(TxEngine):
         """The most MPDUs and bytes of an aggregate (None: no limit)."""
         return (self.chip.m.spr.get(self.AQM.aggparams, 0) & 0x3F) + 1, None
 
+    def no_response(self):
+        super().no_response()
+        if self.offered is not None and self.fetched[self.offered]:
+            self.unanswered[self.offered] = True
+
+    def next_frame(self, fifo):
+        """The first of FIFO's frames the next hand-over takes. One not sent,
+        or sent without a response, and not consumed is offered again: on
+        the RT-AC56U a frame whose contention was cleared goes out once
+        handed over again."""
+        if self.HOLDS_READY and (self.unanswered[fifo] or
+                                 fifo == self.offered and self.mpdus_sent < self.agg_mpdus):
+            return 0
+        return self.fetched[fifo]
+
     def aggregate(self, fifo):
         """aqm_take(), and the MPDUs of the hand-over for launch()."""
+        self.fetched[fifo] = self.next_frame(fifo)
+        self.offered, self.unanswered[fifo] = fifo, False
         self.agg_mpdus, self.mpdus_sent = self.aqm_take(fifo), 0
         return self.agg_mpdus
 
@@ -1288,6 +1312,7 @@ class TxEngine40(TxEngine):
                 n += 1
         # the ones left are offered again, to go out in the next A-MPDU
         self.fetched[fifo] = 0
+        self.unanswered[fifo] = False
         self.marked[fifo] = set()
         if self.AQM.conscnt is not None:
             spr[self.AQM.conscnt] = n
@@ -1672,6 +1697,8 @@ class TxEngine4360(TxEngine40):
         self.tx_airtime = 0
         if frame:
             fifo, chunk = frame
+            if fifo != "tpl":
+                self.mpdus_sent = self.agg_mpdus
             self.tx_airtime = self.air(chunk)[1]
             if fifo != "tpl" and self.modified(chunk)[PLCP_LEN] == 0xb4:
                 self.protected(fifo)
@@ -1805,6 +1832,7 @@ class TxEngine65(TxEngine40):
     AQM = AQM65
     BMC = None
     REARMS = True
+    HOLDS_READY = False
 
     def __init__(self, chip):
         super().__init__(chip)
