@@ -241,7 +241,8 @@ it waits on MI_MACSSPNDD, which a replay cannot give. The PSM runs at 8
 instructions per microsecond (`--psm-mhz`): wl sets HOSTF3 bit 12, which
 keeps the ucode's main loop from napping, and at 80 the interpreter cannot
 keep up. A revision with an estimate in `core.PSM_MHZ` starts from it
-instead: 35 on corerev 30, from the RT-AC56U's A-MPDU underflows.
+instead: 35 on corerev 30, from the RT-AC56U's A-MPDU underflows, and on
+corerev 42 the 160 measured on the BCM4352 and BCM4360.
 
 The TX status FIFO (`txe.StatusFifo`) is unbounded; `--txs-depth N` makes
 it a ring of N entries whose read and write positions are compared alone,
@@ -352,9 +353,8 @@ of template RAM; other values written there are not modelled.
 
 `--psm-mhz F` makes the TSF run: SPR_TSF_WORD0..3 (0x119..0x11C) advance by
 one microsecond every F instructions, as on a PSM running one instruction per
-cycle at F MHz. Neither the clock nor the cycles per instruction of the
-corerev 42 PSM are known, so F is a model parameter, like the TX engine
-delays. Host writes to MMIO 0x632..0x638 or to the 32-bit TSF registers at
+cycle at F MHz: 160 on corerev 42 (b43-next's docs/psm-clock.md); on the
+others F is a model parameter, like the TX engine delays. Host writes to MMIO 0x632..0x638 or to the 32-bit TSF registers at
 0x180/0x184 set the TSF, and so do ucode writes to those SPRs. A loop that
 reads the TSF is not idle for `--settle`. On D6220's cold01 capture the
 report is the same at 80 and at 200.
