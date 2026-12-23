@@ -162,6 +162,20 @@ class VhtTest(unittest.TestCase):
         t.copy(1, 124, 4, 0xCE8, txe.TXE40_GO | txe.TXE40_FROM_OFFSET)
         self.assertEqual(c.m.shm[0x674], 0x0288)
 
+    def test_txop(self):
+        """Condition 0x28 and what is left in SPR 0x115 until the limit runs out."""
+        c, t = start(42, [frame(1)])
+        t.service(txe.SPR_TXOP40, 100)
+        self.assertEqual(t.next_clock(), c.clock + 100 * c.mhz)
+        c.clock += 40 * c.mhz
+        self.assertIn(txe.COND_TXOP40, t.held())
+        self.assertEqual(c.m.spr[txe.SPR_TXOP40], 60)
+        c.clock += 60 * c.mhz
+        t.tick()
+        self.assertIsNone(t.txop_end())
+        self.assertNotIn(txe.COND_TXOP40, t.held())
+        self.assertEqual(c.m.spr[txe.SPR_TXOP40], 0)
+
     def test_default_engine_unchanged(self):
         for rev in (40, 42):
             self.assertIs(type(vchip.Chip([], core.for_corerev(rev)).txe), txe.TxEngine40)

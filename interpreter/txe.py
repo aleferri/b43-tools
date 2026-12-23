@@ -751,6 +751,11 @@ AIFS_US = 16 + 2 * 9            # SIFS and AIFSN 2 short slots; no backoff model
 COND_TX_NOW = 0x20
 TXE40_AUX_MODE, TXE40_AUX_BLOCK = 0x00E0, 0x00C0  # 0x0060 from the initvals sends
 TXE40_CTL_QUEUED = 0x0C01      # TXE0_CTL bits of a queued frame's contention (0x4C1D)
+# A TXOP: ucode42 writes its AC's limit in us to SPR 0x115 (928.10005 0x058B)
+# and 0 to end it (0x02A1). It tests condition 0x28 for being in one, then
+# ends it if the next exchange is longer than SPR 0x115 (0x03DA) and holds an
+# A-MPDU to it (0x1600): here it counts down to 0, where the condition falls
+COND_TXOP40, SPR_TXOP40 = 0x28, 0x115
 WATCHED40 = (SPR_TXE0_CTL, SPR_TXE40_FIFO, SPR_TXE40_CMD, SPR_TXSTAT40_CMD, SPR_TXSTAT40_DATA, SPR_TXE40_SEND,
              SPR_TXE40_LENCALC)
 # A frame's PLCP as the PHY sends it: the TX header's first rate block's (its
@@ -865,7 +870,7 @@ class TxEngine40(TxEngine):
       (b43-next#18), so the chip does not hold them."""
 
     TXS_REGS = XMITSTAT40_REGS
-    WATCHED = WATCHED40 + (SPR_MAC_CMD40, SPR_TXE40_CMD150, *TXE40_REGS150)
+    WATCHED = WATCHED40 + (SPR_MAC_CMD40, SPR_TXE40_CMD150, SPR_TXOP40, *TXE40_REGS150)
     REGS150 = TXE40_REGS150         # SPR 0x151..0x157 as the host reads them
     SEND_CLEARS = TXE40_GO          # SPR 0x320's bits the engine clears when it takes a send
     AQM = AQM40
@@ -895,6 +900,7 @@ class TxEngine40(TxEngine):
         self.mpdus_sent = 0         # and those of them sent
         self.offered = None         # and its FIFO
         self.mpdu_launched = False  # the last SPR 0x320 write started an MPDU (launch())
+        self.txop_until = None      # the clock at which the TXOP's limit runs out
         self.bcn_taken = 0          # the beacon template whose valid bit the ucode cleared last
         chip.m.spr.update(self.REGS150)
 
@@ -913,6 +919,22 @@ class TxEngine40(TxEngine):
         self.tx_now = (c.steps + AIFS_US * c.mhz, COND_TX_NOW)
         c.pending.append(self.tx_now)
         self.withdrawn = False
+
+    def txop_end(self):
+        """The clock at which the TXOP's limit runs out, None without one."""
+        return self.txop_until
+
+    def held(self):
+        held, end = super().held(), self.txop_until
+        if end is None:
+            return held
+        c = self.chip
+        c.m.spr[SPR_TXOP40] = max(0, -int(-(end - c.clock) // c.mhz))
+        return held | {COND_TXOP40}
+
+    def next_clock(self):
+        due = [t for t in (super().next_clock(), self.txop_end()) if t is not None]
+        return min(due) if due else None
 
     def publish(self):
         spr = self.chip.m.spr
@@ -955,6 +977,9 @@ class TxEngine40(TxEngine):
             return
         if n in self.REGS150:
             spr[n] = self.REGS150[n]
+            return
+        if n == SPR_TXOP40:
+            self.txop_until = c.clock + value * c.mhz if value and c.mhz else None
             return
         if n == SPR_MAC_CMD40:
             # the ucode clears a beacon template's valid bit when it takes it,
@@ -1084,6 +1109,9 @@ class TxEngine40(TxEngine):
         the open ucode), so a ucode polling bit 15 for the end sees it."""
         was = self.busy_until
         super().tick()
+        if self.txop_until is not None and self.chip.clock >= self.txop_until:
+            self.txop_until = None
+            self.chip.m.spr[SPR_TXOP40] = 0
         if was is not None and self.busy_until is None:
             spr = self.chip.m.spr
             spr[SPR_TXE40_CMD] = spr.get(SPR_TXE40_CMD, 0) & ~TXE40_GO
@@ -1986,8 +2014,7 @@ class TxEngine65(TxEngine40):
         return held
 
     def next_clock(self):
-        due = [t for t in (super().next_clock(), self.txop_end(), self.stopped_until)
-               if t is not None]
+        due = [t for t in (super().next_clock(), self.stopped_until) if t is not None]
         return min(due) if due else None
 
     def tick(self):
