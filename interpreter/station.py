@@ -298,6 +298,8 @@ class Station:
         if isinstance(data, txe.VhtAggregate):
             self.vht_receive(clock, data)
             return
+        if self.chip.rf is not None and not self.chip.rf.sends(data):
+            return
         mpdu = data[PLCP_LEN:]
         if len(mpdu) < 10 or mpdu[4:10] != self.me:
             return

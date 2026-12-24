@@ -192,6 +192,8 @@ class Enrollee(Station):
         return self.state not in ("idle", "over")
 
     def on_air(self, clock, fifo, data, wm0):
+        if self.chip.rf is not None and not self.chip.rf.sends(data):
+            return
         mpdu = data[PLCP_LEN:]
         before = self.recording()
         if mpdu[0] | mpdu[1] << 8 == FC_BEACON:

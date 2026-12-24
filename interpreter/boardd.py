@@ -59,8 +59,11 @@ the chip is a node on Revèrbd's air (airport.py). With
               [--station MARK [--station-mcs N --station-bw 20|40 ...]]
               [--wps PCAP]
               [--ap [--ap-ssid SSID --ap-wmm [TXOPS] --ap-brcm FLAGS ...]]
-              [--air SOCKET --node NAME]
+              [--air SOCKET --node NAME] [--no-rfcheck]
               [--report FILE]
+
+Before corerev 40 rfcheck.py judges the tuning and the frames: what it says
+is in the log, and what a board would not receive or be heard with is lost.
 """
 
 import argparse
@@ -78,6 +81,7 @@ import core
 import devices
 import efw
 import replay
+import rfcheck
 import ssbagent
 import station
 import vchip
@@ -213,6 +217,9 @@ def make_board(args, fallback):
             c, rel = b.core(addr)
             return c.mmio_read(rel, 32) if c is not None and c is not chip else 0
         chip.bp_read = bp_read
+    if chip.hw.corerev < 40 and not args.no_rfcheck:
+        rfcheck.attach(chip, b.event, b.cores[backplane.wrapper(args.chip, args.d11)]
+                       if args.chip is not None else None)
     if args.ampdu_lead is not None:
         chip.txe.ampdu_lead_us = args.ampdu_lead
     if args.vht_offload and chip.hw.corerev in (40, 42):
@@ -310,6 +317,9 @@ def add_options(ap):
                     help="how long before a member's tail ends the next member's fetch must "
                     "start, in the chip's A-MPDUs before corerev 40 (txe.py, a hypothesis; "
                     "default 0); negative: never an underflow")
+    ap.add_argument("--no-rfcheck", action="store_true",
+                    help="before corerev 40: do not judge what the driver programs the radio "
+                    "to do, nor take from the air what a board would lose (rfcheck.py)")
     ap.add_argument("--d11-ac", action="store_true", help="R6200 D11 40/42 AC serializer")
     ap.add_argument("--vht-offload", action="store_true",
                     help="experimental D11 40/42 VHT data and status after RTS/CTS")

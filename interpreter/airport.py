@@ -172,8 +172,9 @@ class AirPort:
             if len(chip.txe.streams) > streams:
                 _at, start, fifo, chunk, _role = chip.txe.streams[-1]
                 data = chip.txe.modified(chunk)
-                port.launched[(start, fifo)] = data
-                port.report(start, data, final=False)
+                port.launched[(start, fifo)] = data if port.heard(data) else None
+                if port.launched[(start, fifo)] is not None:
+                    port.report(start, data, final=False)
 
         chip.txe.sent = Watched(sent)
         chip.txe.on_air = launch
@@ -313,13 +314,21 @@ class AirPort:
             if self.rcm_inc:
                 self.rcm_index = (self.rcm_index + 1) & RCM_INDEX
 
+    def heard(self, data):
+        """Whether a peer on the channel hears it (rfcheck.py)."""
+        rf = self.chip.rf
+        return rf is None or isinstance(data, txe.VhtAggregate) or rf.sends(data)
+
     def streamed(self, clock, fifo, data, wm0):
-        early = self.launched.pop((clock, fifo), None)
+        if (clock, fifo) not in self.launched:
+            if self.heard(data):
+                self.report(clock, data)
+            return
+        early = self.launched.pop((clock, fifo))
         if early is None:
-            self.report(clock, data)
-        else:
-            self.send(f"U {self.ns(clock)} "
-                      f"{'=' if early == data else self.chip.txe.psdu(data).hex()}")
+            return
+        self.send(f"U {self.ns(clock)} "
+                  f"{'=' if early == data else self.chip.txe.psdu(data).hex()}")
 
     def report(self, clock, data, final=True):
         c = self.chip

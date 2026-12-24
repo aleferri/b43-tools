@@ -119,6 +119,8 @@ class AccessPoint:
             self.next_beacon += self.us(self.beacon_tu * TU_US)
 
     def on_air(self, clock, fifo, data, wm0):
+        if self.chip.rf is not None and not self.chip.rf.sends(data):
+            return
         mpdu = data[PLCP_LEN:]
         if len(mpdu) < 10:
             return

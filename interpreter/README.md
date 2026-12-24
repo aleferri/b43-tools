@@ -473,6 +473,38 @@ the R6400 v1:
         --shm 0x374=0x0207 --shm 0x375=0x0207 --shm 0x376=0x0207 \
         --shm 0x377=0x0307 --shm 0x378=0x0007
 
+`rfcheck.py` judges what the driver programmed the radio to do. The virtual
+chip hears and is heard whatever its synthesizer runs at; a board is not.
+Before corerev 40 `boardd.py` attaches it (`--no-rfcheck` leaves it out). Each
+time the MAC is enabled it holds the tuning against the channel the driver
+writes to the ucode, and it judges each frame that goes out. What it says is
+an event in the log (`RF synthesizer: ...`), the count is in the report.
+
+| rule | what it says | lost |
+|---|---|---|
+| `synthesizer` | radio 2057's frequency, from its divider and reference, is not the channel's centre | everything |
+| `cck` | a CCK frame at 5 GHz, sent or received | the frame |
+| `half` | N-PHY: the beacon on the secondary channel | the frame |
+| `wide` | a 40 MHz frame on a 20 MHz channel | the frame |
+| `radio-port` | N-PHY, corerev 24 on: the radio written through 0x3f6/0x3fa; 0x022 then reads 0x30, as on the BCM43228 | |
+| `phy-band`, `core-gmode`, `core-width`, `resampler` | the PHY's band, the core's G mode and width clock, the PHY's rate word are another channel's | |
+| `macctl-gmode` | G mode written to MACCONTROL from corerev 17 | |
+| `antenna-switch` | table 9 has the other band's cells only | |
+| `slot` | not 9 us at 5 GHz | |
+| `cascode` | radio 2057 rev 9: 0x0fe written for 0x102 | |
+| `papd` | radio 2057 rev 9: a PAPD run without PHY 0x358 cleared | |
+| `chains` | N-PHY: a legacy OFDM frame on both chains without CDD, or on one with it | |
+| `sgi40`, `spacing` | N-PHY: HT40 with the short guard interval, A-MPDU members under 4 us | |
+
+The rules without a loss are what wl never does; what they cost on a board
+is not known. On a capture, without a chip:
+
+    ./rfcheck.py attach.ops
+
+wl 6.30.223.248's on the HP BCM43228, 1164 tunings on 40 frequencies, gets no
+complaint, nor does 7.14.89.14 as an AP on Revèrbd's `hp-182c-d6220`, on 36 and
+112 at 40 MHz and on 6. `test_rfcheck.py` has a case for each rule.
+
 `ucode_init.py` runs just the version-stamp prologue and dumps the shared
 memory the ucode writes (UCODEREV/PATCH/...); `extcond_scan.py` lists, named via
 `cond.py`, the jext/jnext conditions a blob tests:

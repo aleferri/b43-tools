@@ -383,6 +383,7 @@ class Chip:
         self.watched |= {rxe.SPR_RXE_FIFOCTL1, rxe.SPR_RXE_LOOKUP40, rxe.SPR_RXE_MARK,
                          rxe.SPR_RXE_DMA40}
         self.crypto = None              # crypto.CryptoEngine, opt-in: enable_crypto()
+        self.rf = None                  # rfcheck.ChipRf, opt-in: rfcheck.attach()
         self.rxba = rxe.BlockAckRecord(self.rxe, hw.rx_ba_sprs) if hw.rx_ba_sprs else None
         self.access_us = access_us
         self.event = event
@@ -449,6 +450,8 @@ class Chip:
           f"statuses queued {len(self.txe.txs)}, lost {self.txe.txs.lost}\n")
         if self.dma is not None:
             w(f"RX frames dropped for want of a buffer {self.dma.dropped}\n")
+        if self.rf is not None:
+            self.rf.report(out)
         w("MMIO registers read without a model (offset: reads):\n")
         for off, n in sorted(self.unmodelled.items()):
             w(f"  {off:#06x}: {n}\n")
