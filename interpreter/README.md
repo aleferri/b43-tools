@@ -252,6 +252,14 @@ corerev 40+ `--txs-hold BITS` holds the BMCCmd commands with those bits
 for Consume in the middle of a status and for Aggregate before a send, the
 open ucode for neither.
 
+On corerev 40 and 42 the PHY refuses the frames whose cause of a TX error is
+known (`txe.py`'s `refused()`): the error is in PHY register 0x007, the ucode
+counts it and saves its copy, and the driver gets its PHY TX error interrupt.
+`--tx-chains MASK` gives the TX cores the PHY has on, which are not checked
+without it. On corerev 40 `--cross-epoch` makes the AQM aggregate across a
+change of epoch, a hypothesis: ucode40 then cuts the A-MPDU there only if
+the driver repeats the epoch in bit 9 of `tso_info`.
+
 With `--wps PCAP` a WPS enrollee (`wps.py`, with python3-cryptography) waits
 for the push button of a driver's AP, takes its credential (M1 to M8, each
 message's authenticator checked) and writes the exchange's frames to PCAP.

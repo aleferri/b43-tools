@@ -119,15 +119,16 @@ the air time is the PLCP's, with the encoding of SPR_TXE0_PHY_CTL
 (air_us()), or 0 where they do not give it. OpenFWWF reports a frame that
 wants no ACK as sent on COND_TX_POWER and samples the noise after the
 transmission on COND_TX_DONE.
-  TX errors      AC-PHY register 0x007 latches them, bit 13 underflow, bit 5
-                 another, until a write of 1 clears them; a frame that starts
+  TX errors      AC-PHY register 0x007 latches them, bit 13 underflow, bits 5
+                 and 2 others (TxEngine40.refused()), until a write of 1
+                 clears them; a frame that starts
                  with one latched faults too. An underflow raises
                  COND_TX_UNDERFLOW (0x2B): the ucode counts txfunfl of the FIFO
                  (txtplunfl for a template), reads 0x007 and writes 0xFFFF
                  there (ucode42 0x00B2, 0x0B21; ucode30_mimo 0x0089, 0x0AFC).
                  Hypotheses: a frame that faults gets no COND_TX_DONE, and
                  COND_TX_PHYERR (0x2D, which the main loop tests without an
-                 EOI) is held while bit 5 is latched.
+                 EOI) is held while bit 5 or 2 is latched.
   TXE0_WM0       the template modifications it enables apply to the frame
                  handed to the PHY, a queued one too when the ucode leaves it
                  set after a response; `sent` records it.
@@ -165,7 +166,8 @@ SPR_TXE0_CTL, SPR_TXE0_AUX, SPR_TXE0_WM0, SPR_TXE0_WM1 = 0x080, 0x081, 0x084, 0x
 SPR_TME_MASK0, SPR_TME_VAL0 = 0x0C0, 0x0E0
 SPR_WEP_CTL = 0x1E0
 PHY_TXERR = 0x007               # AC-PHY: the latched TX errors, write 1 to clear
-TXERR_UNDERFLOW, TXERR_OTHER = 0x2000, 0x0020
+TXERR_UNDERFLOW, TXERR_OTHER, TXERR_CORES = 0x2000, 0x0020, 0x0004
+TXERR_PHY = TXERR_OTHER | TXERR_CORES
 COND_TX_POWER, COND_TX_DONE, COND_TX_UNDERFLOW, COND_TX_PHYERR = 0x21, 0x22, 0x2B, 0x2D
 SPR_TXE0_AMPDU = 0x0B8          # 784.2's A-MPDU control: 0x080A first, 0x000B middle, bit 3 off last
 AMPDU_MORE = 0x0008             # its bit 3: a member follows the one launched
@@ -485,7 +487,7 @@ class TxEngine:
 
     def held(self):
         held = {COND_TX_BUSY} if self.busy_until is not None else set()
-        if (self.chip.phy.latch(PHY_TXERR) or 0) & TXERR_OTHER:
+        if (self.chip.phy.latch(PHY_TXERR) or 0) & TXERR_PHY:
             held.add(COND_TX_PHYERR)
         return held
 
@@ -493,7 +495,7 @@ class TxEngine:
         """A TX engine condition comes due; False if a TX error takes its
         place."""
         if sel == COND_TX_POWER:
-            latched = (self.chip.phy.latch(PHY_TXERR) or 0) & (TXERR_UNDERFLOW | TXERR_OTHER)
+            latched = (self.chip.phy.latch(PHY_TXERR) or 0) & (TXERR_UNDERFLOW | TXERR_PHY)
             if latched:
                 self.fault(latched)
         return True
@@ -738,15 +740,22 @@ BMC_GO = 0x8000                 # with UpdateBA/Consume (no d11.h name)
 BMC_COMMANDS = BMC_GO | BMC_UPDATE_BA | BMC_CONSUME | BMC_AGGREGATE
 SPR_TXE40_CMD, SPR_TXE40_OFFSET, SPR_TXE40_COUNT, SPR_TXE40_SHM = 0x093, 0x094, 0x095, 0x097
 TXE40_GO, TXE40_FROM_OFFSET, TXE40_SENDING = 0x8000, 0x0080, 0x0400
+TXE40_INDEX = 0x007F            # the MPDU of the hand-over a copy to shared memory reads
 SPR_TXE40_DESCS = 0x0BC         # txe_status1; ucode42 sends only with it at 2 or more (0x0229)
 # the aggregation queue manager
 SPR_AQM_RCVDBA = 0x203          # AQMRcvdBA0..3: a block ack bitmap, 64 bits
 SPR_AQM_BASSN, SPR_AQM_REFSN = 0x207, 0x208
 SPR_AQM_UPDBA = 0x216           # AQMUpdBA0..3
-SPR_AQM_AGGPARAMS = 0x20B       # AQMAggParams: MPDUs less one in 5:0
+SPR_AQM_AGGPARAMS = 0x20B       # AQMAggParams: MPDUs less one in 5:0, window less one in 11:6
 SPR_AQM_AGGSTATS = 0x210        # AQMAggStats: MPDUs in 6:0, a reason in 15:13
 SPR_AQM_AGGLEN = 0x211          # AQMAggLenLow, AQMAggLenHi in 0x212
+SPR_AQM_AGGIDX = 0x213          # AQMAggIdx: the MPDU of the hand-over to send next
 SPR_AQM_ACKCNT, SPR_AQM_CONSCNT = 0x21A, 0x21B
+WEP_DROP = 0x0075               # SPR_WEP_CTL: the crypto engine reset (crypto.py)
+SPR_TXE0_PHY_CTL1 = 0x08A       # the PHY control word 1: the 20 MHz sub-band in bits 2:0
+PHY_CTL_CORES = 6               # word 0: the TX cores in bits 8:6
+PHY_WIDTH = 0x076               # AC-PHY: the channel width in bits 2:0, 1 to 3 for 20, 40 and 80 MHz
+SPR_IRQ_LO, IRQ_PHY_TXERR = 0x042, 0x0800
 SPR_TXE40_FIFO_RDY = 0x21C      # AQMFifoReady
 SPR_TXE40_SEND, TXE40_SEND_FRAME = 0x320, 0x8001   # a queued frame (0x8000 alone: the beacon)
 SPR_TXSTAT40_CMD, SPR_TXSTAT40_DATA = 0x08C, 0x08D
@@ -820,12 +829,13 @@ class AqmSprs:
     ackcnt: int
     conscnt: int
     aggmpdus: int = None    # the aggregate's MPDUs, where AQMAggLen is not
+    aggidx: int = None
 
 
 AQM40 = AqmSprs(fifo_rdy=SPR_TXE40_FIFO_RDY, descs=SPR_TXE40_DESCS, rcvdba=SPR_AQM_RCVDBA,
                 bassn=SPR_AQM_BASSN, refsn=SPR_AQM_REFSN, aggparams=SPR_AQM_AGGPARAMS,
                 aggstats=SPR_AQM_AGGSTATS, agglen=SPR_AQM_AGGLEN, updba=SPR_AQM_UPDBA,
-                ackcnt=SPR_AQM_ACKCNT, conscnt=SPR_AQM_CONSCNT)
+                ackcnt=SPR_AQM_ACKCNT, conscnt=SPR_AQM_CONSCNT, aggidx=SPR_AQM_AGGIDX)
 
 
 class TxEngine40(TxEngine):
@@ -881,10 +891,23 @@ class TxEngine40(TxEngine):
       7..1 and its slot 0 (ucode42 0x0698, ucode40 0x06A5) and for
       Aggregate (bit 9) before a send (0x12A2, 0x12DE). On the BCM4352 with
       the reads held, both complete within a few polls of SPR 0x0A4
-      (b43-next#18), so the chip does not hold them."""
+      (b43-next#18), so the chip does not hold them.
+    - A PPDU the PHY refuses (refused()) does not go out and ends in a TX
+      error (refuse()), with b43's B43_IRQ_PHY_TXERR, which the hardware
+      raises.
+    - ucode40 (784.2 0x04AE..0x04C5, 802.208, 832.127; no ucode42) reads the
+      first word of each further MPDU's TX header, at AQMAggIdx, and where
+      bit 9, wl's epoch on corerev 40, is not the first MPDU's it writes
+      WEP_DROP, waits for COND_TX_UNDERFLOW and hands the MPDUs before that
+      one over again, through the window of AQMAggParams. So WEP_DROP between
+      two MPDUs of a PPDU starves it (drop()); no error stays latched, since
+      the ucode sends again without clearing 0x007. That corerev 40's AQM
+      takes MPDUs of another epoch is inferred from that check and not seen
+      on a chip: cross_epoch makes it, off by default. A station that listens
+      to `sent` has taken the PPDU whole at its launch."""
 
     TXS_REGS = XMITSTAT40_REGS
-    WATCHED = WATCHED40 + (SPR_MAC_CMD40, SPR_TXE40_CMD150, SPR_TXOP40, *TXE40_REGS150)
+    WATCHED = WATCHED40 + (SPR_MAC_CMD40, SPR_TXE40_CMD150, SPR_TXOP40, SPR_WEP_CTL, *TXE40_REGS150)
     REGS150 = TXE40_REGS150         # SPR 0x151..0x157 as the host reads them
     SEND_CLEARS = TXE40_GO          # SPR 0x320's bits the engine clears when it takes a send
     AQM = AQM40
@@ -906,6 +929,7 @@ class TxEngine40(TxEngine):
         self.tx_now = None          # the hand-over's COND_TX_NOW still pending, as queued in chip.pending
         self.withdrawn = False      # the handed-over frame's TX_NOW withdrawn by a TXE0_CTL bit 0 clear
         self.txs.on_read = self.txs_read
+        self.cross_epoch = False    # the AQM does not stop where the epoch changes
         self.bmc_hold = 0           # BMCCmd bits whose commands wait while self.txs is full
         self.bmc_held = []          # those commands waiting
         self.on_ppdu, self.on_ppdu_phy = None, None   # the PPDU going out, its PHY control word
@@ -1002,6 +1026,10 @@ class TxEngine40(TxEngine):
                     and not q[0][AC_TXH_LEN + 4] & 1 and c.mhz:
                 self.ack_wait()
             return
+        if n == SPR_WEP_CTL:
+            if value == WEP_DROP and 0 < self.mpdus_sent < self.agg_mpdus:
+                self.drop()
+            return
         if n == SPR_TXE40_CMD150:
             spr[n] = 0
             return
@@ -1081,6 +1109,8 @@ class TxEngine40(TxEngine):
             return
         sending = value & TXE40_SENDING
         k = self.fetched[fifo] - 1 if sending else self.next_frame(fifo)
+        if not sending and value & TXE40_INDEX and self.mpdus_sent < self.agg_mpdus:
+            k = self.fetched[fifo] - self.agg_mpdus + (value & TXE40_INDEX)
         # the offload header is not in what the ucode copies: it reads the
         # chanspec 6 bytes in (0x02B3)
         frame = q[max(0, min(k, len(q) - 1))][TOE_LEN:]
@@ -1218,6 +1248,15 @@ class TxEngine40(TxEngine):
         frames = q[first:first + self.agg_mpdus]
         if not frames:
             return False
+        if self.AQM.aggidx is not None:
+            c.m.spr[self.AQM.aggidx] = min(self.mpdus_sent, self.agg_mpdus - 1)
+        err = self.refused(self.rate_plcp(frames)) if k == 0 else 0
+        if err:
+            self.on_ppdu = None
+            self.mpdu_launched = self.unanswered[self.cur] = True
+            self.refuse(err)
+        if k and self.on_ppdu is None or err:
+            return True             # the MPDUs of a refused PPDU
         if k == 0:
             self.on_ppdu = self.ppdu(frames)
             self.on_ppdu_phy = c.m.spr.get(SPR_TXE0_PHY_CTL, 0)
@@ -1241,6 +1280,65 @@ class TxEngine40(TxEngine):
                 and not frames[0][AC_TXH_LEN + 4] & 1:
             self.ack_wait(end + done)
         return True
+
+    def phy_words(self):
+        """The PHY control words 0 and 1 a PPDU launched now goes out with."""
+        spr = self.chip.m.spr
+        return spr.get(SPR_TXE0_PHY_CTL, 0), spr.get(SPR_TXE0_PHY_CTL1, 0)
+
+    def refused(self, plcp):
+        """The TX error bits a PPDU launched now ends in, 0 if the PHY takes
+        it. On 784.2's ucode42 (b43-next docs/ucode42/07-SUBSYSTEMS.md), one
+        case each:
+          bit 2   cores 0x7 on a board with two chains; here any core out of
+                  chip.tx_chains, None not to check
+          bit 5   a beacon on sub-band 4 of a 40 MHz channel; here any
+                  sub-band the width of PHY_WIDTH does not have
+          bit 13  a CTS-to-self whose SIGNAL had no valid rate
+        A CCK frame is not judged: the ucode reads its errors from another
+        register, 0x007 | SHM word 0x55 (0x0B3B)."""
+        c = self.chip
+        (word0, word1), width = self.phy_words(), (c.phy.read(PHY_WIDTH) or 0) & 7
+        enc, err = word0 & PHY_CTL_ENC, 0
+        if enc == ENC_CCK:
+            return 0
+        if c.tx_chains is not None and word0 >> PHY_CTL_CORES & 7 & ~c.tx_chains:
+            err |= TXERR_CORES
+        if width and word1 & 7 >= 1 << width - 1:
+            err |= TXERR_OTHER
+        if enc == ENC_OFDM and plcp[0] & 0xF not in OFDM_MBPS:
+            err |= TXERR_UNDERFLOW
+        return err
+
+    def refuse(self, err):
+        """The PHY does not send the PPDU launched: err latched and
+        COND_TX_POWER alone, where due() makes it a TX error. With the frame
+        in progress (SPR_BRC bit 5) ucode42 gets to its PHY error handler
+        only from that condition (784.2 0x00B1, 0x0609), and on the
+        DSL-3580L it did at each TBTT of the beacon on the wrong sub-band."""
+        c = self.chip
+        c.phy.latch(PHY_TXERR, err)
+        self.missed, self.air_span = False, None
+        c.pending.append((c.steps + (c.tx[1] if c.tx else 0), COND_TX_POWER))
+        self.log.append((c.clock, f"PPDU refused: {err:#06x}, PHY control words "
+                                  + " ".join(f"{w:#06x}" for w in self.phy_words())))
+
+    def fault(self, err):
+        spr = self.chip.m.spr
+        spr[SPR_IRQ_LO] = spr.get(SPR_IRQ_LO, 0) | IRQ_PHY_TXERR
+        super().fault(err)
+
+    def drop(self):
+        """The crypto engine reset between two MPDUs of a PPDU: it ends after
+        the ones sent, and the hand-over is offered again."""
+        c = self.chip
+        plcp, psdu, ends = self.on_ppdu
+        start, fifo, _wire, wm0 = self.sent[-1]
+        self.sent[-1] = (start, fifo, self.wire(plcp, psdu[:ends[self.mpdus_sent - 1]]), wm0)
+        c.pending = [p for p in c.pending if p[1] not in (COND_TX_POWER, COND_TX_DONE)]
+        self.ack_due = self.air_span = None
+        c.events.add(COND_TX_UNDERFLOW)
+        self.log.append((c.clock, f"PPDU dropped after {self.mpdus_sent} of {self.agg_mpdus} MPDU(s)"))
 
     def launch_beacon(self):
         """The beacon template the ucode took last (bcn_taken) into sent: its
@@ -1271,6 +1369,10 @@ class TxEngine40(TxEngine):
             a = base + i
             return c.template.read(a & ~3) >> 8 * (a & 3) & 0xFF
         plcp = bytes(byte(at + i) for i in range(PLCP_LEN))
+        err = self.refused(plcp)
+        if err:
+            self.refuse(err)
+            return True
         mpdu = bytes(byte(i) for i in range(BCN40_HDR, total))
         data = plcp + mpdu + struct.pack("<I", zlib.crc32(mpdu))
         start = c.clock + self.hold()
@@ -1288,8 +1390,11 @@ class TxEngine40(TxEngine):
         return True
 
     def agg_limits(self):
-        """The most MPDUs and bytes of an aggregate (None: no limit)."""
-        return (self.chip.m.spr.get(self.AQM.aggparams, 0) & 0x3F) + 1, None
+        """The most MPDUs and bytes of an aggregate (None: no limit). The
+        window counts the FIFO's MPDUs, retries included, as ucode40 needs
+        of its cut (784.2 0x12BB): a hypothesis."""
+        params = self.chip.m.spr.get(self.AQM.aggparams, 0)
+        return min(params & 0x3F, params >> 6 & 0x3F) + 1, None
 
     def keeps_awake(self):
         """With a FIFO ready, none contending and none in flight, a hypothesis:
@@ -1328,8 +1433,9 @@ class TxEngine40(TxEngine):
         to agg_limits() (AQMAggParams' count, 1 outside an A-MPDU, 0x1279):
         each one aggregatable and with the first one's epoch. That the epoch
         bounds an aggregate is a hypothesis from wl 6.30, which changes it
-        where the peer, TID or rate change (wlc_ampdu_chgnsav_epoch()); the
-        ucode reads neither the epoch nor the MPDUs after the first.
+        where the peer, TID or rate change (wlc_ampdu_chgnsav_epoch()), and
+        from ucode40's check of it; ucode42 reads neither the epoch nor the
+        MPDUs after the first.
         AQMAggLen is the A-MPDU's length, a delimiter before each MPDU and
         each but the last padded to 4 bytes; the reason in AQMAggStats stays
         0."""
@@ -1348,13 +1454,15 @@ class TxEngine40(TxEngine):
         while n < limit and k + n < len(q):
             f = q[k + n]
             more = length + (-length & 3) + 4 + mpdu_len(f)
-            if not f[6] & AC_MAC_AMPDU or f[2] & TOE_EPOCH != epoch \
+            if not f[6] & AC_MAC_AMPDU or f[2] & TOE_EPOCH != epoch and not self.cross_epoch \
                     or max_len is not None and more > max_len:
                 break
             length = more
             n += 1
         self.fetched[fifo] = k + n
         spr[self.AQM.aggstats] = n
+        if self.AQM.aggidx is not None:
+            spr[self.AQM.aggidx] = 0
         if self.AQM.aggmpdus is not None:
             spr[self.AQM.aggmpdus] = n
         spr[self.AQM.agglen], spr[self.AQM.agglen + 1] = length & 0xFFFF, length >> 16
@@ -1961,6 +2069,10 @@ class TxEngine65(TxEngine40):
         self.commanded = False          # a send command since the last launch
         self.stop_req = 0               # the FIFOs SPR_TXE65_STOP stops
         self.stopped_until = None       # clock at which SPR_TXE65_STOPPED falls
+
+    def refused(self, plcp):
+        """Not known for its PHY control words."""
+        return 0
 
     def copy(self, fifo, start, count, addr, value):
         if fifo is not None and fifo < FIFOS and not self.fetched[fifo]:

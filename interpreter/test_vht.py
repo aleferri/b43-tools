@@ -38,7 +38,7 @@ def start(rev, frames, limit=64):
     t = c.txe
     t.vht_offload = True
     c.m.shm[0xa0 // 2] = 0xe02a
-    c.m.spr[txe.SPR_AQM_AGGPARAMS] = limit - 1
+    c.m.spr[txe.SPR_AQM_AGGPARAMS] = 63 << 6 | limit - 1
     for f in frames:
         t.tx_frame(1, f)
     t.service(txe.SPR_TXE40_FIFO, txe.BMC_AGGREGATE | 1)
@@ -235,6 +235,43 @@ class VhtTest(unittest.TestCase):
             body = s.assoc_body()
             at = body.index(b"\xbf\x0c") + 2
             self.assertEqual(struct.unpack_from("<IHHHH", body, at), (0x03800022, mcs_map, 0, mcs_map, 0))
+
+    def test_window_and_epoch(self):
+        c, t = start(40, [frame(1), frame(2), frame(3, txe.TOE_EPOCH)])
+        self.assertEqual(t.agg_mpdus, 2)
+        t.cross_epoch = True
+        t.aggregate(1)
+        self.assertEqual(t.agg_mpdus, 3)
+        c.m.spr[txe.SPR_AQM_AGGPARAMS] = 1 << 6 | 63
+        t.aggregate(1)
+        self.assertEqual(t.agg_mpdus, 2)
+
+    def test_refused(self):
+        """The TX errors with a cause in b43-next's 07-SUBSYSTEMS.md, and
+        b43-next's and wl's beacon on 40/80 with none."""
+        c, t = start(42, [])
+        sig = bytes.fromhex("cb22000000 00")
+
+        def refused(word0, word1, width=3, plcp=sig, chains=3):
+            c.tx_chains = chains
+            c.phy.write(txe.PHY_WIDTH, width)
+            c.m.spr[txe.SPR_TXE0_PHY_CTL], c.m.spr[txe.SPR_TXE0_PHY_CTL1] = word0, word1
+            return t.refused(plcp)
+        self.assertEqual(refused(0x00C5, 0x0029), 0)
+        self.assertEqual(refused(0x0045, 0x0031), 0)
+        self.assertEqual(refused(0x01C5, 0x0029), 0x0004)
+        self.assertEqual(refused(0x01C5, 0x0029, chains=None), 0)
+        self.assertEqual(refused(0x00C5, 0x0004, width=2), 0x0020)
+        self.assertEqual(refused(0x00C5, 0x0004, width=0), 0)
+        self.assertEqual(refused(0x01C4, 0x0004), 0)
+        self.assertEqual(refused(0x00C5, 0x0029, plcp=bytes(6)), 0x2000)
+
+    def test_refused_ampdu(self):
+        c, t = start(42, [frame(1), frame(2)])
+        c.tx_chains, c.m.spr[txe.SPR_TXE0_PHY_CTL] = 3, 0x81C7
+        self.assertTrue(t.launch_mpdu())
+        self.assertTrue(t.launch_mpdu())
+        self.assertEqual((t.sent, t.mpdus_sent), ([], 2))
 
     def test_default_engine_unchanged(self):
         for rev in (40, 42):

@@ -202,6 +202,11 @@ def make_board(args, fallback):
         if args.corerev < 40:
             raise SystemExit("--txs-hold: the BMC of corerev 40+")
         chip.txe.bmc_hold = args.txs_hold
+    chip.tx_chains = args.tx_chains
+    if args.cross_epoch:
+        if args.corerev != 40:
+            raise SystemExit("--cross-epoch: the AQM of corerev 40")
+        chip.txe.cross_epoch = True
     b.cores[args.d11] = chip if args.chip is None else backplane.ClockControl(chip)
     if args.chip is not None:
         def bp_read(addr):
@@ -275,6 +280,11 @@ def add_options(ap):
     ap.add_argument("--txs-hold", type=lambda x: int(x, 0), default=0, metavar="BITS",
                     help="corerev 40+: the BMCCmd commands that wait while the TX status "
                     "FIFO is full, a hypothesis (0x100 Consume, 0x200 Aggregate)")
+    ap.add_argument("--tx-chains", type=lambda x: int(x, 0), metavar="MASK",
+                    help="corerev 40 and 42: the TX cores the PHY has on; it refuses a "
+                    "frame that asks for another (default not checked)")
+    ap.add_argument("--cross-epoch", action="store_true",
+                    help="corerev 40: the AQM aggregates across a change of epoch, a hypothesis")
     ap.add_argument("--station", type=int, metavar="MARK",
                     help="with --d11: a station (station.py) joins the AP and uploads, "
                     "from init.c's step mark MARK on")

@@ -374,6 +374,7 @@ class Chip:
         self.raised_at = {}             # event -> step it was first seen raised
         self.tested_at = {}             # selector -> step of its last jext/jnext
         self.d11_ac = d11_ac and hw.corerev in (40, 42)
+        self.tx_chains = None           # the TX cores the PHY has on, a mask (txe.py's refused())
         self.rxe = rxe.RxEngine(self)
         self.txe = (txe.TxEngine if hw.corerev < 40 else
                     txe.TxEngine4360 if self.d11_ac else
