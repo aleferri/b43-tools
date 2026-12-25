@@ -266,6 +266,29 @@ class VhtTest(unittest.TestCase):
         self.assertEqual(refused(0x01C4, 0x0004), 0)
         self.assertEqual(refused(0x00C5, 0x0029, plcp=bytes(6)), 0x2000)
 
+    def test_refused_rts(self):
+        """An RTS before an A-MPDU is judged by its own SIGNAL."""
+        c, t = start(42, [frame(1)])
+        c.tx_chains, c.m.spr[txe.SPR_TXE0_PHY_CTL] = 3, 0x80C5
+        for signal, sent in ((0x0289, 1), (0x0280, 0)):
+            c.m.spr[txe.SPR_TXE40_SIG_LO], t.mpdus_sent = signal, 0
+            t.sent.clear()
+            txe.TxEngine40.launch_mpdu(t)
+            self.assertEqual(len(t.sent), sent)
+
+    def test_refused_serialized(self):
+        """A frame the VHT engine serializes itself, and a beacon."""
+        c, t = start(42, [frame(1)])
+        self.assertIs(type(t), txe.TxEngine4360)
+        for fifo in (1, "tpl"):
+            t.serialize = lambda command: (fifo, bytes.fromhex("cb2200000000") + bytes(30))
+            c.m.spr[txe.SPR_TXE0_PHY_CTL] = 0x01C5
+            for chains, sent in ((3, []), (7, [fifo])):
+                c.tx_chains, aired = chains, []
+                t.on_air = lambda fifo, chunk: aired.append(fifo)
+                t.launch(b"", fifo != "tpl")
+                self.assertEqual(aired, sent)
+
     def test_refused_ampdu(self):
         c, t = start(42, [frame(1), frame(2)])
         c.tx_chains, c.m.spr[txe.SPR_TXE0_PHY_CTL] = 3, 0x81C7

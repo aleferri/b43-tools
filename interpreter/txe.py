@@ -1342,7 +1342,8 @@ class TxEngine40(TxEngine):
             return False
         if self.AQM.aggidx is not None:
             c.m.spr[self.AQM.aggidx] = min(self.mpdus_sent, self.agg_mpdus - 1)
-        err = self.refused(self.rate_plcp(frames)) if k == 0 else 0
+        plcp = c.m.spr.get(SPR_TXE40_SIG_LO, 0).to_bytes(2, "little")
+        err = self.refused(plcp) if k == 0 else 0
         if err:
             self.on_ppdu = None
             self.mpdu_launched = self.unanswered[self.cur] = True
@@ -2044,6 +2045,10 @@ class TxEngine4360(TxEngine40):
             fifo, chunk = frame
             if fifo != "tpl":
                 self.mpdus_sent = self.agg_mpdus
+            err = self.refused(chunk[:PLCP_LEN])
+            if err:
+                self.refuse(err)
+                return
             self.tx_airtime = self.air(chunk)[1]
             if fifo != "tpl" and self.modified(chunk)[PLCP_LEN] == 0xb4:
                 self.protected(fifo)
