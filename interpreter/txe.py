@@ -787,6 +787,8 @@ def lencalc(cmd, plcp0, plcp1, length):
     the PLCP's words 0 and 1 and the PSDU length (0x223), as air_us() gives the
     time; None where the model does not know the format."""
     enc = LENCALC_ENC.get(cmd)
+    if enc == ENC_HT and (plcp0 & 0x7F) > 31:
+        return None     # not an HT-SIG: 784.2 gives a VHT frame's VHT-SIG-A the aggregate command too
     # the length from 0x223, in the HT-SIG's bytes 1-2 or the L-SIG's bits 16:5
     if enc == ENC_HT:
         plcp = bytes((plcp0 & 0xFF, length & 0xFF, length >> 8 & 0xFF, plcp1 >> 8 & 0xFF, 0, 0))

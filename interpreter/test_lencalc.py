@@ -30,7 +30,13 @@ def test_lencalc_unknown_formats():
     assert txe.lencalc(2, 0x0000, 0, 100) is None   # not an L-SIG rate
 
 
+def test_lencalc_leaves_vht_alone():
+    # 784.2 sends a single VHT frame with 0x220 = 6 and the VHT-SIG-A in 0x221 / 0x222 (b1hdr VHT20, 78 bytes)
+    assert txe.lencalc(6, 0x07F4, 0x0480, 0x0052) is None
+
+
 if __name__ == "__main__":
     test_lencalc_matches_the_chip()
     test_lencalc_unknown_formats()
+    test_lencalc_leaves_vht_alone()
     print("ok")
