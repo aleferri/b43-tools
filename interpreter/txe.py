@@ -764,6 +764,41 @@ TOE_LEN = 4                     # b43_txhdr_ac's offload header
 TOE_EPOCH = 0x02                # in its byte 2, wl's TOE_F2_EPOCH
 AC_MAC_AMPDU = 0x0040           # b43_txhdr_ac mac_ctl_lo
 SPR_TXE40_LENCALC, SPR_TXE40_LENCALC_OUT = 0x220, 0x225
+# The length calculator a PLCP goes through before the send (784.2 per frame:
+# 0x220 = 4, 0x221 / 0x222 = the PLCP's words 0 and 1, 0x223 = the PSDU length
+# with its FCS, 0x220 = 5; a legacy frame 2 ... 3, an aggregate 6 ... 7). On the
+# RT-AC56U's BCM4352 under 784.2, read back during a UDP flood of 1482-byte
+# PSDUs (the AQM / length block): SPR 0x229 holds the data symbols,
+# ceil((16 + 8 * length + 6) / N_DBPS), 0x01C9 / 0x0073 / 0x002E / 0x0016 at
+# HT20 MCS 0 / 3 / 7 and HT40 MCS 7, 0x0017 at HT20 MCS 15, 0x007C at 24 Mb/s;
+# SPR 0x225 the TX time in us, the preamble plus 4 us a symbol (3.6 us with the
+# short guard interval, rounded up to 4 us as TXTIME), 0x0748 / 0x0694 at MCS 0
+# long / short GI, 0x01F0 / 0x01C4 at MCS 3, 0x00CC at MCS 7 short, 0x0074 at
+# HT40 MCS 7 short; idle, a 6 Mb/s beacon 0x002C symbols and 0x00C4 us (20 us
+# of preamble). The time is air_us()'s for the PLCP (measured: one stream at 20
+# and 40 MHz, legacy at 6 Mb/s); a VHT PLCP is not computed.
+SPR_LENCALC_PLCP0, SPR_LENCALC_PLCP1, SPR_LENCALC_LEN = 0x221, 0x222, 0x223
+SPR_LENCALC_SYMBOLS = 0x229
+LENCALC_ENC = {4: ENC_HT, 6: ENC_HT, 2: ENC_OFDM}   # 0x220's command: an HT frame, an aggregate, a legacy one
+
+
+def lencalc(cmd, plcp0, plcp1, length):
+    """The length calculator's (data symbols, TX time in us) for its command,
+    the PLCP's words 0 and 1 and the PSDU length (0x223), as air_us() gives the
+    time; None where the model does not know the format."""
+    enc = LENCALC_ENC.get(cmd)
+    if enc == ENC_HT and (plcp0 & 0x7F) > 31:
+        return None     # not an HT-SIG: 784.2 gives a VHT frame's VHT-SIG-A the aggregate command too
+    # the length from 0x223, in the HT-SIG's bytes 1-2 or the L-SIG's bits 16:5
+    if enc == ENC_HT:
+        plcp = bytes((plcp0 & 0xFF, length & 0xFF, length >> 8 & 0xFF, plcp1 >> 8 & 0xFF, 0, 0))
+    else:
+        plcp = ((plcp0 & 0x1F) | (length & 0xFFF) << 5).to_bytes(4, "little") + bytes(2)
+    air = enc is not None and air_us(plcp, enc)
+    if not air:
+        return None
+    bits = ht_bits(plcp) if enc == ENC_HT else 4 * OFDM_MBPS[plcp0 & 0xF]
+    return -(-(22 + 8 * length) // bits), air[1]
 AC_TXH_LEN = 128                # b43_txhdr_ac, the offload header included
 AIFS_US = 16 + 2 * 9            # SIFS and AIFSN 2 short slots, with no backoff
 SPR_IFS_BKOFFDELAY = 0x145
@@ -1076,7 +1111,11 @@ class TxEngine40(TxEngine):
         if n == SPR_TXE40_LENCALC:
             if value & 1:
                 spr[SPR_TXE40_LENCALC] = value & ~1
-                spr[SPR_TXE40_LENCALC_OUT] = 0
+                out = lencalc(value & ~1, spr.get(SPR_LENCALC_PLCP0, 0), spr.get(SPR_LENCALC_PLCP1, 0),
+                              spr.get(SPR_LENCALC_LEN, 0))
+                spr[SPR_TXE40_LENCALC_OUT] = out[1] if out else 0
+                if out:
+                    spr[SPR_LENCALC_SYMBOLS] = out[0]
             return
         if n == SPR_TXSTAT40_CMD:
             # bit 7: the next package, written from 16-bit slot (bits 2:0)
