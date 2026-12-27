@@ -205,17 +205,41 @@ def decode_unknown(opcode, raw0, raw1, raw2, addr, operand):
 # b43 .fw header (fwcutter/fwcutter.h): type, version, 2 pad bytes, be32 size.
 FW_HEADER = struct.Struct(">BBxxI")
 FW_HDR_VER = 1
+# Microcode with metadata after the code (b43-asm %cap, %equiv, %log): the
+# header's size counts the code alone
+FW_HDR_VER_META = 2
 
 
 def strip_fw_header(data: bytes, fw_type: str):
     """The payload of a b43 .fw image of the given type ('u' ucode, 'i'
-    initvals), or None if data does not start with such a header."""
+    initvals), or None if data does not start with such a header. For
+    microcode of header version 2 the code alone, without its metadata."""
     if len(data) < FW_HEADER.size:
         return None
-    t, ver, _size = FW_HEADER.unpack_from(data)
-    if t != ord(fw_type) or ver != FW_HDR_VER:
+    t, ver, size = FW_HEADER.unpack_from(data)
+    if t != ord(fw_type):
+        return None
+    if fw_type == 'u' and ver == FW_HDR_VER_META and FW_HEADER.size + size <= len(data):
+        return data[FW_HEADER.size:FW_HEADER.size + size]
+    if ver != FW_HDR_VER:
         return None
     return data[FW_HEADER.size:]
+
+
+def fw_meta(data: bytes) -> dict:
+    """The metadata records of a version 2 microcode image, by tag: a
+    big-endian u16 tag, a u16 length and the value, padded to 4 bytes."""
+    t, ver, size = FW_HEADER.unpack_from(data)
+    meta, pos = {}, FW_HEADER.size + size
+    if t != ord('u') or ver != FW_HDR_VER_META:
+        return meta
+    while pos + 4 <= len(data):
+        tag, n = struct.unpack_from(">HH", data, pos)
+        if pos + 4 + n > len(data):
+            raise ValueError("metadata record past the end of the file")
+        meta[tag] = data[pos + 4:pos + 4 + n]
+        pos += 4 + (n + 3) // 4 * 4
+    return meta
 
 
 def unpack_words8(data: bytes) -> list[int]:
