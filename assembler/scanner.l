@@ -50,6 +50,9 @@ NEWLINE		((\r)|(\n)|(\r\n))
 
 ^{WS}*"%"{WS}*arch	{ update_lineinfo(); return ASM_ARCH; }
 ^{WS}*"%"{WS}*start	{ update_lineinfo(); return ASM_START; }
+^{WS}*"%"{WS}*cap	{ update_lineinfo(); return ASM_CAP; }
+^{WS}*"%"{WS}*equiv	{ update_lineinfo(); return ASM_EQUIV; }
+^{WS}*"%"{WS}*log	{ update_lineinfo(); return ASM_LOG; }
 "%"{WS}*assert		{ update_lineinfo(); return ASM_ASSERT; }
 
 ^{WS}*\.text{WS}*$			{ update_lineinfo(); return SECTION_TEXT; }

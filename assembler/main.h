@@ -25,6 +25,13 @@ struct fw_header {
 #define FW_TYPE_IV	'i'
 /* struct fw_header -> ver */
 #define FW_HDR_VER	0x01
+/* Microcode with a metadata block after the code: struct fw_header -> size
+ * still counts the code alone, and records of a big-endian u16 tag, a u16
+ * length and that many bytes, padded to 4, run to the end of the file. */
+#define FW_HDR_VER_META	0x02
+#define FW_META_CAPS	1	/* u32: capability bits, %cap */
+#define FW_META_EQUIV	2	/* u16 major, u16 minor: the proprietary build it stands in for, %equiv */
+#define FW_META_LOG	3	/* u16 shared memory byte offset, u16 bytes: a log mailbox, %log */
 
 
 /* Maximum number of allowed instructions in the code output.
@@ -110,10 +117,14 @@ struct asmdir {
 	enum {
 		ADIR_ARCH,
 		ADIR_START,
+		ADIR_CAP,
+		ADIR_EQUIV,
+		ADIR_LOG,
 	} type;
 	union {
 		unsigned int arch;
 		struct label *start;
+		unsigned int pair[2];
 	} u;
 };
 

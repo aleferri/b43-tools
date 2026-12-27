@@ -39,7 +39,7 @@ extern struct initvals_sect *cur_initvals_sect;
 
 %token SECTION_TEXT SECTION_IVALS
 
-%token ASM_ARCH ASM_START ASM_ASSERT SPR GPR OFFR LR COMMA SEMICOLON BRACK_OPEN BRACK_CLOSE PAREN_OPEN PAREN_CLOSE HEXNUM DECNUM ARCH_NEWWORLD ARCH_OLDWORLD LABEL IDENT LABELREF
+%token ASM_ARCH ASM_START ASM_CAP ASM_EQUIV ASM_LOG ASM_ASSERT SPR GPR OFFR LR COMMA SEMICOLON BRACK_OPEN BRACK_CLOSE PAREN_OPEN PAREN_CLOSE HEXNUM DECNUM ARCH_NEWWORLD ARCH_OLDWORLD LABEL IDENT LABELREF
 
 %token EQUAL NOT_EQUAL LOGICAL_OR LOGICAL_AND PLUS MINUS MULTIPLY DIVIDE BITW_OR BITW_AND BITW_XOR BITW_NOT LEFTSHIFT RIGHTSHIFT
 
@@ -570,6 +570,26 @@ asmdir		: ASM_ARCH hexnum_decnum {
 			label->direction = LABELREF_ABSOLUTE;
 			ad->type = ADIR_START;
 			ad->u.start = label;
+			$$ = ad;
+		  }
+		| ASM_CAP hexnum_decnum {
+			struct asmdir *ad = xmalloc(sizeof(struct asmdir));
+			ad->type = ADIR_CAP;
+			ad->u.pair[0] = (unsigned int)(unsigned long)$2;
+			$$ = ad;
+		  }
+		| ASM_EQUIV hexnum_decnum COMMA hexnum_decnum {
+			struct asmdir *ad = xmalloc(sizeof(struct asmdir));
+			ad->type = ADIR_EQUIV;
+			ad->u.pair[0] = (unsigned int)(unsigned long)$2;
+			ad->u.pair[1] = (unsigned int)(unsigned long)$4;
+			$$ = ad;
+		  }
+		| ASM_LOG hexnum_decnum COMMA hexnum_decnum {
+			struct asmdir *ad = xmalloc(sizeof(struct asmdir));
+			ad->type = ADIR_LOG;
+			ad->u.pair[0] = (unsigned int)(unsigned long)$2;
+			ad->u.pair[1] = (unsigned int)(unsigned long)$4;
 			$$ = ad;
 		  }
 		| asm_assert {

@@ -97,3 +97,19 @@ lowlevel instructions.
 Please also see the detailed microcode documentation at:
 http://bcm-v4.sipsolutions.net/802.11/Microcode
 
+
+
+===============================================================================
+==                       Microcode metadata directives                       ==
+===============================================================================
+
+%cap N          OR N into the capability bits (repeatable)
+%equiv A, B     the proprietary build this code stands in for, e.g. 784, 2
+%log OFF, LEN   a log mailbox: shared memory byte offset and length
+
+With any of them the b43 output gets header version 2: the header's size
+still counts the code alone, and after the code come records of a
+big-endian u16 tag, a u16 length and the value, each padded to 4 bytes:
+tag 1 %cap (u32), tag 2 %equiv (u16, u16), tag 3 %log (u16, u16). A loader
+skips tags it does not know. Without them the output is unchanged
+(version 1). The raw output formats leave the metadata out.
