@@ -289,14 +289,18 @@ class StatusFifo:
     none; the read of the last register takes the package off (b43 and wl
     read them in order).
 
-    Unbounded by default. With depth, a ring of that many entries whose
-    read and write positions are compared alone: it holds depth - 1, and
-    the write that would make depth looks to the host as an empty ring,
-    the depth entries unread lost (counted in lost). Neither the depth of
-    the hardware's FIFO nor whether it counts entries or packages is known:
-    a model of the open ucode's losses on the BCM4352, always a multiple of
-    16 statuses with the host's reads held (b43-next#18). on_read is called
-    after each entry the host takes off."""
+    Unbounded before corerev 40. With depth, a ring of that many entries
+    whose read and write positions are compared alone: it holds depth - 1,
+    and the write that would make depth looks to the host as an empty ring,
+    the depth entries unread lost (counted in lost). TxEngine40 sets 16
+    entries, statuses rather than packages, as the BCM4360 (corerev 42,
+    RT-AC66U B1) shows it: with the open ucode holding its picks while N of
+    its statuses were unread (a host read count in SHM), N = 20 and N = 24
+    lost exactly 16 statuses at each overrun (one ring, 32 DMA slots of
+    b43-next's ring), N = 14 none in 5 runs; with no such count it lost 16
+    or 32. 784.2 stops sending at ~15 unread with the host's reads held
+    (b43-next#18). on_read is called after each entry the host takes
+    off."""
 
     def __init__(self, regs, on_read=None):
         self.regs = regs
@@ -950,8 +954,11 @@ class TxEngine40(TxEngine):
     REARMS = False                  # the hand-over starts it (contend())
     HOLDS_READY = True              # AQMFifoReady keeps a FIFO whose frames are in flight
 
+    TXS_DEPTH = 16                  # StatusFifo: the corerev 40+ TX status FIFO's entries
+
     def __init__(self, chip):
         super().__init__(chip)
+        self.txs.depth = self.TXS_DEPTH
         self.fetched = [0] * FIFOS  # frames of each FIFO handed over
         self.package = None         # the status package being written, 1 or 2
         self.slot = 0               # its next 16-bit slot
