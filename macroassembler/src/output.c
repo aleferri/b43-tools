@@ -7,6 +7,13 @@
 #define FW_TYPE_UCODE	'u'
 #define FW_TYPE_IV	'i'
 #define FW_HDR_VER	0x01
+/* Microcode with metadata after the code: the header's size counts the code,
+ * then records of a big-endian u16 tag, a u16 length and the value, padded
+ * to 4 bytes (b43-asm's %cap, %equiv, %log) */
+#define FW_HDR_VER_META	0x02
+#define FW_META_CAPS	1
+#define FW_META_EQUIV	2
+#define FW_META_LOG	3
 
 #define IV_OFFSET_MASK	0x7FFF
 #define IV_32BIT	0x8000
@@ -33,6 +40,22 @@ static void put_le32(unsigned char *p, uint32_t v)
 	p[1] = v >> 8;
 	p[2] = v >> 16;
 	p[3] = v >> 24;
+}
+
+static int write_header_ver(FILE *f, char type, int ver, uint32_t size)
+{
+	unsigned char h[8] = { (unsigned char)type, (unsigned char)ver, 0, 0 };
+
+	put_be32(h + 4, size);
+	return fwrite(h, sizeof(h), 1, f) == 1 ? 0 : -1;
+}
+
+static int write_meta(FILE *f, unsigned int tag, uint32_t value)
+{
+	unsigned char m[8] = { tag >> 8, tag, 0, 4 };
+
+	put_be32(m + 4, value);
+	return fwrite(m, sizeof(m), 1, f) == 1 ? 0 : -1;
 }
 
 static int write_header(FILE *f, char type, uint32_t size)
@@ -67,7 +90,7 @@ int write_ucode(const struct asm_result *r, const char *path, enum outfmt fmt,
 	uint64_t *image;
 	size_t n = 0, i, k;
 	FILE *f;
-	int err = 0;
+	int err = 0, meta;
 
 	for (i = 0; i < r->segs.n; i++) {
 		const struct segment *s = r->segs.v[i];
@@ -90,8 +113,12 @@ int write_ucode(const struct asm_result *r, const char *path, enum outfmt fmt,
 		free(image);
 		return -1;
 	}
+	meta = r->have_caps || r->have_equiv || r->have_log;
+	if (meta && fmt != FMT_B43)
+		fprintf(stderr, "b43-masm: warning: .cap, .equiv and .log need the b43 output format: left out\n");
 	if (fmt == FMT_B43)
-		err |= write_header(f, FW_TYPE_UCODE, (uint32_t)(8 * n));
+		err |= write_header_ver(f, FW_TYPE_UCODE, meta ? FW_HDR_VER_META : FW_HDR_VER,
+					(uint32_t)(8 * n));
 	for (i = 0; i < n && !err; i++) {
 		unsigned char b[8];
 		uint32_t lo = (uint32_t)image[i], hi = (uint32_t)(image[i] >> 32);
@@ -104,6 +131,14 @@ int write_ucode(const struct asm_result *r, const char *path, enum outfmt fmt,
 			put_be32(b + 4, hi);
 		}
 		err |= fwrite(b, sizeof(b), 1, f) != 1;
+	}
+	if (meta && fmt == FMT_B43 && !err) {
+		if (r->have_caps)
+			err |= write_meta(f, FW_META_CAPS, r->caps);
+		if (r->have_equiv)
+			err |= write_meta(f, FW_META_EQUIV, r->equiv[0] << 16 | r->equiv[1]);
+		if (r->have_log)
+			err |= write_meta(f, FW_META_LOG, r->log[0] << 16 | r->log[1]);
 	}
 	free(image);
 	if (print_size)

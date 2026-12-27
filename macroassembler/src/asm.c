@@ -79,6 +79,10 @@ static struct {
 	unsigned int memlimit[NR_SPACES];
 	int stackdepth;
 	const struct srcloc *stackdepth_loc;
+	/* .cap, .equiv, .log: microcode metadata (header version 2) */
+	uint32_t caps;
+	unsigned int equiv[2], log[2];
+	int have_caps, have_equiv, have_log;
 	VEC(struct listent) listing;
 } as;
 
@@ -2226,6 +2230,30 @@ bad:
 	diag_error(loc, "expected .memory CODE|SHM|GPR, size");
 }
 
+/* .equiv / .log: two 16-bit numbers */
+static int do_pair(const struct toklist *tl, size_t i, const char *what,
+		   unsigned int out[2], const struct srcloc *loc)
+{
+	struct value a, b;
+
+	if (eval_known(tl, &i, &a, what, loc))
+		return -1;
+	if (!tok_is_punct(&tl->t.v[i], P_COMMA)) {
+		diag_error(loc, "expected %s A, B", what);
+		return -1;
+	}
+	i++;
+	if (eval_known(tl, &i, &b, what, loc) || !at_end(tl, i, loc))
+		return -1;
+	if (a.n < 0 || a.n > 0xFFFF || b.n < 0 || b.n > 0xFFFF) {
+		diag_error(loc, "%s takes two 16-bit numbers", what);
+		return -1;
+	}
+	out[0] = (unsigned int)a.n;
+	out[1] = (unsigned int)b.n;
+	return 0;
+}
+
 static int directive(const struct toklist *tl, size_t i, const struct srcloc *loc)
 {
 	const char *w = tl->t.v[i].s;
@@ -2249,6 +2277,25 @@ static int directive(const struct toklist *tl, size_t i, const struct srcloc *lo
 			else
 				set_arch(corerev_arch(v.n), (int)v.n, loc);
 		}
+	} else if (strieq(w, ".cap")) {
+		if (eval_known(tl, &j, &v, ".cap", loc) == 0 && at_end(tl, j, loc)) {
+			if (v.n < 0 || v.n > 0xFFFFFFFFLL)
+				diag_error(loc, ".cap takes a 32-bit number");
+			else {
+				as.caps |= (uint32_t)v.n;
+				as.have_caps = 1;
+			}
+		}
+	} else if (strieq(w, ".equiv")) {
+		if (as.have_equiv)
+			diag_error(loc, "multiple .equiv");
+		else if (do_pair(tl, j, ".equiv", as.equiv, loc) == 0)
+			as.have_equiv = 1;
+	} else if (strieq(w, ".log")) {
+		if (as.have_log)
+			diag_error(loc, "multiple .log");
+		else if (do_pair(tl, j, ".log", as.log, loc) == 0)
+			as.have_log = 1;
 	} else if (strieq(w, ".memory")) {
 		do_memory(tl, j, loc);
 	} else if (strieq(w, ".stackdepth")) {
@@ -2542,6 +2589,8 @@ static void begin_pass(int k)
 	as.entry = NULL;
 	memset(as.memlimit, 0, sizeof(as.memlimit));
 	as.stackdepth = 0;
+	as.caps = 0;
+	as.have_caps = as.have_equiv = as.have_log = 0;
 	as.listing.n = 0;
 	for (i = 0; i < as.segs.n; i++) {
 		as.segs.v[i]->cur = as.segs.v[i]->size = 0;
@@ -2655,6 +2704,14 @@ int asm_run(const char *file, const struct asm_opts *opts, struct asm_result *re
 	memset(res, 0, sizeof(*res));
 	res->arch = as.arch;
 	res->corerev = as.corerev;
+	res->caps = as.caps;
+	res->equiv[0] = as.equiv[0];
+	res->equiv[1] = as.equiv[1];
+	res->log[0] = as.log[0];
+	res->log[1] = as.log[1];
+	res->have_caps = as.have_caps;
+	res->have_equiv = as.have_equiv;
+	res->have_log = as.have_log;
 	res->passes = (unsigned int)k;
 	res->globals = as.global;
 	for (k = 0; k < (int)as.segs.n; k++)
