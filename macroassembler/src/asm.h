@@ -41,6 +41,10 @@ struct listent {
 struct asm_result {
 	int arch;
 	int corerev;
+	/* Microcode metadata, from .cap, .equiv and .log (header version 2) */
+	uint32_t caps;
+	unsigned int equiv[2], log[2];
+	int have_caps, have_equiv, have_log;
 	VEC(struct segment *) segs;
 	VEC(struct ivsect *) ivs;
 	VEC(struct proc *) procs;

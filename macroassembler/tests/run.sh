@@ -51,6 +51,18 @@ if [ -x "$asmdir/b43-asm.bin" ] && command -v python3 >/dev/null; then
 			fi
 		done
 	done
+	printf '%s\n' '%arch 15' '%start entry' '%cap 0x1' '%cap 0x4' '%equiv 784, 2' '%log 0x019A, 64' \
+		'entry:' '	mov	0x123, r1;' '	jmp	entry;' > "$tmp/m1.asm"
+	printf '%s\n' '.arch 15' '.cap 0x1' '.cap 0x4' '.equiv 784, 2' '.log 0x019A, 64' \
+		'entry:' '	mov	0x123, r1' '	jmp	entry' > "$tmp/m2.asm"
+	"$masm" "$tmp/m2.asm" "$tmp/m2.fw" >/dev/null 2>&1
+	if ! (cd "$asmdir" && PATH=$asmdir:$PATH ./b43-asm "$tmp/m1.asm" "$tmp/m1.fw" >/dev/null 2>&1); then
+		bad "b43-asm fails on %cap / %equiv / %log"
+	elif cmp -s "$tmp/m1.fw" "$tmp/m2.fw"; then
+		pass "same metadata block as b43-asm (.cap / .equiv / .log)"
+	else
+		bad "metadata block differs from b43-asm"
+	fi
 else
 	printf 'skip  encoding comparison (build ../assembler first)\n'
 fi

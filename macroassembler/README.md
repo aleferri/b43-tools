@@ -242,5 +242,7 @@ Differences from b43-asm
 
 There is no C preprocessor: use EQU, macros and IF. `;` starts a comment
 instead of separating statements. `%arch` and `%start` become `.arch` and
-code placed at address 0; `%assert` becomes `.ERRE`. Raw instructions are
+code placed at address 0; `%assert` becomes `.ERRE`. `%cap`, `%equiv` and
+`%log` become `.cap`, `.equiv` and `.log`: the same metadata block after the
+code, header version 2 (see ../assembler/README). Raw instructions are
 written `INSN 0x1C0, RAW(0xC11), RAW(0xC22), r3`.
