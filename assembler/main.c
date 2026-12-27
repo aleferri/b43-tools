@@ -74,6 +74,10 @@ struct assembler_context {
 
 	struct label *start_label;
 
+	/* Metadata for FW_HDR_VER_META, from %cap, %equiv and %log */
+	unsigned int caps, equiv[2], log[2];
+	int have_caps, have_equiv, have_log;
+
 	/* Tracking stuff */
 	struct statement *cur_stmt;
 
@@ -149,6 +153,28 @@ static void eval_directives(struct assembler_context *ctx)
 					asm_error(ctx, "Multiple %%start definitions");
 				ctx->start_label = ad->u.start;
 				have_start_label = 1;
+				break;
+			case ADIR_CAP:
+				ctx->caps |= ad->u.pair[0];
+				ctx->have_caps = 1;
+				break;
+			case ADIR_EQUIV:
+				if (ctx->have_equiv)
+					asm_error(ctx, "Multiple %%equiv definitions");
+				if (ad->u.pair[0] > 0xFFFF || ad->u.pair[1] > 0xFFFF)
+					asm_error(ctx, "%%equiv takes two 16-bit numbers");
+				ctx->equiv[0] = ad->u.pair[0];
+				ctx->equiv[1] = ad->u.pair[1];
+				ctx->have_equiv = 1;
+				break;
+			case ADIR_LOG:
+				if (ctx->have_log)
+					asm_error(ctx, "Multiple %%log definitions");
+				if (ad->u.pair[0] > 0xFFFF || ad->u.pair[1] > 0xFFFF)
+					asm_error(ctx, "%%log takes two 16-bit numbers");
+				ctx->log[0] = ad->u.pair[0];
+				ctx->log[1] = ad->u.pair[1];
+				ctx->have_log = 1;
 				break;
 			default:
 				asm_error(ctx, "Unknown ASM directive");
@@ -1106,6 +1132,32 @@ does_not_exist:
 		  c->operands[i].u.label->name);
 }
 
+static void emit_meta(FILE *fd, unsigned int tag, const uint16_t *val,
+		      unsigned int words)
+{
+	unsigned char buf[4 + 2 * 2];
+	unsigned int i, len = 2 * words;
+
+	buf[0] = tag >> 8;
+	buf[1] = tag;
+	buf[2] = len >> 8;
+	buf[3] = len;
+	for (i = 0; i < words; i++) {
+		buf[4 + 2 * i] = val[i] >> 8;
+		buf[5 + 2 * i] = val[i];
+	}
+	/* Each value here is 4 bytes: no padding needed */
+	if (fwrite(buf, 4 + len, 1, fd) != 1) {
+		fprintf(stderr, "Could not write microcode outfile\n");
+		exit(1);
+	}
+}
+
+static int have_meta(struct assembler_context *ctx)
+{
+	return ctx->have_caps || ctx->have_equiv || ctx->have_log;
+}
+
 static void emit_code(struct assembler_context *ctx)
 {
 	FILE *fd;
@@ -1143,7 +1195,7 @@ static void emit_code(struct assembler_context *ctx)
 	case FMT_B43:
 		memset(&hdr, 0, sizeof(hdr));
 		hdr.type = FW_TYPE_UCODE;
-		hdr.ver = FW_HDR_VER;
+		hdr.ver = have_meta(ctx) ? FW_HDR_VER_META : FW_HDR_VER;
 		hdr.size = cpu_to_be32(8 * insn_count);
 		if (fwrite(&hdr, sizeof(hdr), 1, fd) != 1) {
 			fprintf(stderr, "Could not write microcode outfile\n");
@@ -1231,6 +1283,28 @@ static void emit_code(struct assembler_context *ctx)
 			break;
 		case OUT_LABEL:
 			break;
+		}
+	}
+
+	if (have_meta(ctx) && cmdargs.outformat != FMT_B43)
+		asm_warn(ctx, "%%cap, %%equiv and %%log need the b43 output format: left out");
+	if (have_meta(ctx) && cmdargs.outformat == FMT_B43) {
+		uint16_t v[2];
+
+		if (ctx->have_caps) {
+			v[0] = ctx->caps >> 16;
+			v[1] = ctx->caps;
+			emit_meta(fd, FW_META_CAPS, v, 2);
+		}
+		if (ctx->have_equiv) {
+			v[0] = ctx->equiv[0];
+			v[1] = ctx->equiv[1];
+			emit_meta(fd, FW_META_EQUIV, v, 2);
+		}
+		if (ctx->have_log) {
+			v[0] = ctx->log[0];
+			v[1] = ctx->log[1];
+			emit_meta(fd, FW_META_LOG, v, 2);
 		}
 	}
 
