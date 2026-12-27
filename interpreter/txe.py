@@ -982,6 +982,18 @@ class TxEngine40(TxEngine):
         self.mpdu_launched = False  # the last SPR 0x320 write started an MPDU (launch())
         self.txop_until = None      # the clock at which the TXOP's limit runs out
         self.bcn_taken = 0          # the beacon template whose valid bit the ucode cleared last
+        # The TX FIFO between the host's DMA and the PHY, a hypothesis to
+        # calibrate on chip captures: off (None) by default. A member's data
+        # starts to arrive fifo_lead_us after the ucode's send read for it
+        # (SPR 0x093 with TXE40_SENDING, its index in TXE40_INDEX) and comes
+        # at fifo_bytes_per_us (None: all at once). The PHY needs each MPDU's
+        # bytes where they fall in the PPDU; data later than that ends the
+        # PPDU in a TX underflow (fifo_tick()).
+        self.fifo_lead_us = None
+        self.fifo_bytes_per_us = None
+        self.fifo_reads = {}        # member index -> clock of its first send read since the PPDU's launch
+        self.fifo_needs = []        # (clock of first byte, index, length, clock of last byte) of the PPDU's MPDUs
+        self.fifo_plan = []         # the same, kept whole for the PPDU (fifo_needs drops what passed)
         chip.m.spr.update(self.REGS150)
 
     def due(self, sel):
@@ -1154,6 +1166,8 @@ class TxEngine40(TxEngine):
         if not q:
             return
         sending = value & TXE40_SENDING
+        if sending:
+            self.fifo_reads.setdefault(value & TXE40_INDEX, c.clock)
         k = self.fetched[fifo] - 1 if sending else self.next_frame(fifo)
         if not sending and value & TXE40_INDEX and self.mpdus_sent < self.agg_mpdus:
             k = self.fetched[fifo] - self.agg_mpdus + (value & TXE40_INDEX)
@@ -1215,12 +1229,44 @@ class TxEngine40(TxEngine):
         the open ucode), so a ucode polling bit 15 for the end sees it."""
         was = self.busy_until
         super().tick()
+        self.fifo_tick()
         if self.txop_until is not None and self.chip.clock >= self.txop_until:
             self.txop_until = None
             self.chip.m.spr[SPR_TXOP40] = 0
         if was is not None and self.busy_until is None:
             spr = self.chip.m.spr
             spr[SPR_TXE40_CMD] = spr.get(SPR_TXE40_CMD, 0) & ~TXE40_GO
+
+    def fifo_tick(self):
+        """The fifo_lead_us model: a TX underflow once the PHY needs an MPDU's
+        first byte before its data has started to arrive, or its last before
+        all of it has."""
+        c = self.chip
+        if self.fifo_lead_us is None or not self.fifo_needs or not c.mhz:
+            return
+        first, k, length, last = self.fifo_needs[0]
+        if c.clock < first:
+            return
+        lead = int(self.fifo_lead_us * c.mhz)
+        read = self.fifo_reads.get(k)
+        why = None
+        if read is None:
+            why = "never read"
+        elif read + lead > first:
+            why = f"read {(first - read) / c.mhz:.2f} us before its first byte"
+        elif self.fifo_bytes_per_us and \
+                read + lead + int(length / self.fifo_bytes_per_us * c.mhz) > last:
+            if c.clock < last:
+                return
+            why = f"{length} bytes arrive too slowly for its {(last - first) / c.mhz:.2f} us on the air"
+        if why is None:
+            if self.fifo_bytes_per_us and c.clock < last:
+                return
+            self.fifo_needs.pop(0)
+            return
+        self.log.append((c.clock, f"TX FIFO underflow: MPDU {k} {why}"))
+        self.fifo_needs = []
+        self.fault(TXERR_UNDERFLOW)
 
     def rate_plcp(self, frames):
         """The PLCP of the frames' rate: TXH40_PLCP's."""
@@ -1313,6 +1359,17 @@ class TxEngine40(TxEngine):
             self.roles.append(None)
             self.sent.append((self.ppdu_start, self.cur, self.wire(plcp, psdu),
                               c.m.spr.get(SPR_TXE0_WM0, 0)))
+            self.fifo_reads = {}
+            self.fifo_needs = []
+            if self.fifo_lead_us is not None:
+                pre = self.ppdu_air(plcp, 0)[0]
+                begin = 0
+                for k_, end_ in enumerate(_ends):
+                    first = self.ppdu_start + (pre if not begin else self.ppdu_air(plcp, begin)[1])
+                    last = self.ppdu_start + self.ppdu_air(plcp, end_)[1]
+                    self.fifo_needs.append((first, k_, end_ - begin, last))
+                    begin = end_
+                self.fifo_plan = list(self.fifo_needs)
             self.log.append((c.clock, f"FIFO {self.cur} -> PHY, {self.agg_mpdus} MPDU(s), "
                                       f"{len(psdu)} bytes"))
         plcp, _psdu, ends = self.on_ppdu
@@ -1320,6 +1377,20 @@ class TxEngine40(TxEngine):
         _ifs, start, done = c.tx or (0, 0, 0)
         self.missed = False
         self.mpdu_launched = True
+        if self.fifo_lead_us is not None and k < len(self.fifo_plan):
+            # with the TX FIFO model, COND_TX_POWER as the MPDU starts to
+            # stream: on the RT-AC66U B1 784.2 reads member 1 about 37 us
+            # after its first member's read and each next one about 83 us
+            # later, a 1478-byte MPDU at MCS 15 short GI (latch windows of
+            # SPR 0x093, b1agg / b1cons)
+            first = self.fifo_plan[k][0]
+            if first is not None:
+                c.pending.append((c.steps + max(0, first - c.clock) + start, COND_TX_POWER))
+                c.pending.append((c.steps + end + done, COND_TX_DONE))
+                if k == len(frames) - 1 and len(frames[0]) > AC_TXH_LEN + 4 \
+                        and not frames[0][AC_TXH_LEN + 4] & 1:
+                    self.ack_wait(end + done)
+                return True
         c.pending.append((c.steps + end + start, COND_TX_POWER))
         c.pending.append((c.steps + end + done, COND_TX_DONE))
         if k == len(frames) - 1 and len(frames[0]) > AC_TXH_LEN + 4 \
