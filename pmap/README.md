@@ -199,7 +199,11 @@ its SROM changed. The guest's `IOC=C=V,...` makes wl's ioctls, `VAR=NAME=V,...` 
 its integer iovars, `JOIN=SSID` has it join an open network and
 `TX=DST,COUNT,LEN[,PRIO]` send UDP datagrams to an IPv4 address: with
 boardx.py's `--d11 ... --ap`, wl associates to the virtual chip's AP and
-transmits, `IOC=219=1` its frame bursting (WLC_SET_FAKEFRAG).
+transmits, `IOC=219=1` its frame bursting (WLC_SET_FAKEFRAG). The AP is on
+`--ap-channel` (5 GHz above 14); with `--ap-ht 20`, `40+` or `40-` it is an
+HT AP, wl sends it A-MPDUs and the log has each one's MPDUs, bytes, MCS,
+width and guard interval (`AP A-MPDU`) and the HT capabilities wl
+associates with.
 `txhdr.py` lists the TX headers an access log's DMA was given, in the
 pre-AC format of ucode 598 and later, one line per frame.
 

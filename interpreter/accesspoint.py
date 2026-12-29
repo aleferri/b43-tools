@@ -20,6 +20,9 @@ what the chip hands to the PHY (txe.py's `sent`) and answers:
   ARP request               ARP reply: every address is the AP's
   data to it                counted, with the gap since the end of the
                             previous frame on the air
+  ADDBA Request             ADDBA Response, success, the request's parameters
+  A-MPDU                    compressed Block Ack of its MPDUs
+  Block Ack Request         compressed Block Ack of the TID's MPDUs so far
 
 and a beacon every `beacon_tu` from the first frame of the chip on. Every
 unicast management or data frame to it gets an ACK `SIFS_US` after the TX
@@ -28,13 +31,26 @@ engine's end of it, an RTS a CTS. Its frames are legacy OFDM at 6 Mb/s. With
 station then sends QoS data); with `brcm` the Broadcom vendor element whose
 flags byte it is (BRF_ABCAP 0x01, the Afterburner capability, ABRQRD 0x02,
 FRAMEBURST 0x04).
+
+It is on `channel`, at 5 GHz above 14 (OFDM rates only): where rfcheck.py
+follows the chip's tuning, the chip hears it and it hears the chip only
+while the chip is tuned there, at 20 MHz or on a 40 MHz channel that has it
+as a half, as a driver that scans finds one AP on one channel. With `ht`,
+the secondary channel's side (0 none, 1 above, -1 below), it is an HT AP of
+two streams: HT capabilities (`ht_cap`, 40 MHz in them with a secondary
+channel; A-MPDUs of 64 KiB, MPDUs `density` apart) and HT operation in its
+beacons and responses, and WMM, without which no station aggregates. It
+logs the HT capabilities of the station's Association Request and each
+A-MPDU's PLCP.
 """
 
 import struct
 
 import rxe
-from station import (FC_ACK, FC_ASSOC_REQ, FC_AUTH, FC_CTS, FC_RTS,
-                     PLCP_LEN, REPLY_US, SIFS_US, fcs, ie, ofdm_plcp)
+import txe
+from station import (ADDBA_REQ, ADDBA_RESP, AMPDU_PARAMS, CAT_BA, FC_ACK, FC_ACTION,
+                     FC_ASSOC_REQ, FC_AUTH, FC_BA, FC_BAR, FC_CTS, FC_RTS, FC_SUBTYPE_QOS,
+                     HT_CAP, PLCP_LEN, REPLY_US, SIFS_US, fcs, ie, legacy_us, ofdm_plcp)
 
 FC_ASSOC_RESP, FC_PROBE_REQ, FC_PROBE_RESP, FC_BEACON = 0x0010, 0x0040, 0x0050, 0x0080
 FC_DATA_FROMDS = 0x0208
@@ -42,6 +58,12 @@ LLC_SNAP = bytes([0xAA, 0xAA, 0x03, 0, 0, 0])
 ETH_ARP = 0x0806
 TU_US = 1024
 CAP = 0x0421                    # ESS, short preamble, short slot
+CAP_5GHZ = 0x0001               # ESS
+HT_CAP_40MHZ = 0x0002
+HT_SECONDARY = {"20": 0, "40+": 1, "40-": -1}   # the secondary channel's side
+HT_OP_ANY_WIDTH = 0x04          # HT operation: the STA channel width
+EID_HT_CAP, EID_HT_OP = 45, 61
+BA_WINDOW = 64
 BRCM_OUI = bytes([0x00, 0x10, 0x18])
 # WMM's parameter element: each AC's ACI/AIFSN and ECWmin/max, BE, BK, VI, VO
 WMM_AC = ((0x03, 0xA4), (0x27, 0xA4), (0x42, 0x43), (0x62, 0x32))
@@ -55,11 +77,17 @@ def wmm_params(txop=WMM_TXOP):
 
 class AccessPoint:
     def __init__(self, chip, bssid, ssid, channel, log, beacon_tu=100, wmm=None,
-                 brcm=None):
+                 brcm=None, ht=None, ht_cap=HT_CAP, density=5):
         self.chip, self.bssid, self.ssid, self.channel = chip, bssid, ssid, channel
-        self.log, self.beacon_tu, self.wmm, self.brcm = log, beacon_tu, wmm, brcm
+        self.log, self.beacon_tu, self.brcm = log, beacon_tu, brcm
+        self.wmm = WMM_TXOP if wmm is None and ht is not None else wmm
+        self.ht, self.density = ht, density
+        self.ht_cap = ht_cap | HT_CAP_40MHZ if ht else ht_cap & ~HT_CAP_40MHZ
         self.seq, self.sta, self.next_beacon = 0, None, None
         self.data, self.last_end = 0, None
+        self.agg = []               # an A-MPDU's MPDUs so far: (TID, sequence number, bytes)
+        self.agg_plcp = None        # its first one's PLCP
+        self.received = {}          # TID: the sequence numbers received
         sent = chip.txe.sent
         ap = self
 
@@ -88,17 +116,53 @@ class AccessPoint:
         return fcs(struct.pack("<HH", fc, 0) + da + self.bssid + self.bssid +
                    struct.pack("<H", self.next_seq()) + body)
 
+    @property
+    def ghz5(self):
+        return self.channel > 14
+
+    @property
+    def cap(self):
+        return CAP_5GHZ if self.ghz5 else CAP
+
+    def tuned(self):
+        """Whether the chip is tuned to the AP's channel."""
+        rf = self.chip.rf
+        if rf is None or not rf.ready():
+            return True
+        off = (rf.t.chan & 0xFF) - self.channel
+        return rf.t.ghz5 == self.ghz5 and (off == 0 if rf.t.width == 20 else abs(off) == 2)
+
     def send(self, mpdu, at, what):
         f = rxe.RxFrame(ofdm_plcp(mpdu) + mpdu, ra_match=mpdu[4] & 1 == 0,
-                        bss_match=self.sta is not None)
+                        bss_match=self.sta is not None, heard=self.tuned)
         self.chip.rxe.rx_frame(f, at=at)
         self.log(f"AP {what} {len(mpdu)} bytes")
 
+    def respond(self, mpdu, at):
+        """A control frame SIFS after the chip's."""
+        self.chip.rxe.rx_frame(rxe.RxFrame(ofdm_plcp(mpdu) + mpdu, ra_match=True, bss_match=True,
+                                           plcp_us=10, air_us=legacy_us(mpdu), response=True,
+                                           heard=self.tuned),
+                               at=at + self.us(SIFS_US))
+
+    def ht_elements(self):
+        mcs_set = bytes([0xFF, 0xFF] + [0] * 10 + [0x01, 0, 0, 0])
+        cap = ie(EID_HT_CAP, struct.pack("<HB", self.ht_cap, AMPDU_PARAMS | self.density << 2) +
+                 mcs_set + bytes(2 + 4 + 1))
+        width = {0: 0, 1: 1 | HT_OP_ANY_WIDTH, -1: 3 | HT_OP_ANY_WIDTH}[self.ht]
+        return cap + ie(EID_HT_OP, bytes([self.channel, width]) + bytes(2 + 2 + 16))
+
     def elements(self, ssid=True):
-        rates = ie(1, bytes([0x82, 0x84, 0x8B, 0x96, 0x0C, 0x12, 0x18, 0x24]))
-        ext = ie(50, bytes([0x30, 0x48, 0x60, 0x6C]))
-        els = (ie(0, self.ssid) if ssid else b"") + rates + ie(3, bytes([self.channel])) + \
-            ie(42, b"\0") + ext
+        els = ie(0, self.ssid) if ssid else b""
+        if self.ghz5:
+            els += ie(1, bytes([0x8C, 0x12, 0x98, 0x24, 0xB0, 0x48, 0x60, 0x6C])) + \
+                ie(3, bytes([self.channel]))
+        else:
+            els += ie(1, bytes([0x82, 0x84, 0x8B, 0x96, 0x0C, 0x12, 0x18, 0x24])) + \
+                ie(3, bytes([self.channel])) + ie(42, b"\0") + \
+                ie(50, bytes([0x30, 0x48, 0x60, 0x6C]))
+        if self.ht is not None:
+            els += self.ht_elements()
         if self.wmm is not None:
             els += ie(221, wmm_params(self.wmm))
         if self.brcm is not None:
@@ -106,7 +170,7 @@ class AccessPoint:
         return els
 
     def fixed(self):
-        return struct.pack("<QHH", 0, self.beacon_tu, CAP)
+        return struct.pack("<QHH", 0, self.beacon_tu, self.cap)
 
     def beacons(self):
         """The beacons up to a second ahead of the chip's clock."""
@@ -126,7 +190,15 @@ class AccessPoint:
             return
         if self.next_beacon is None:
             self.next_beacon = clock + self.us(self.beacon_tu * TU_US)
+        if not self.tuned():
+            return
         fc = mpdu[0] | mpdu[1] << 8
+        sent = self.chip.txe
+        role = sent.roles[len(sent.sent) - 1] if len(sent.roles) == len(sent.sent) else None
+        if role:
+            if mpdu[4:10] == self.bssid and len(mpdu) >= 26:
+                self.member(data, mpdu, fc, role)
+            return
         end = int(clock + self.chip.txe.done_steps(data))
         if fc == FC_PROBE_REQ:
             ssid = mpdu[26:26 + mpdu[25]] if len(mpdu) > 26 and mpdu[24] == 0 else b""
@@ -139,10 +211,14 @@ class AccessPoint:
         gap = (clock - self.last_end) / self.chip.mhz if self.last_end is not None else None
         self.last_end = end
         rts = fc & 0xFC == FC_RTS
-        rsp = fcs(struct.pack("<HH", FC_CTS if rts else FC_ACK, 0) + mpdu[10:16])
-        self.chip.rxe.rx_frame(rxe.RxFrame(ofdm_plcp(rsp) + rsp, ra_match=True, bss_match=True,
-                                           plcp_us=10, air_us=34),
-                               at=end + self.us(SIFS_US))
+        if fc == FC_BAR and len(mpdu) >= 20:
+            ctl, start = struct.unpack_from("<HH", mpdu, 16)
+            self.block_ack(ctl >> 12, start >> 4, end, "a Block Ack Request")
+            return
+        if not rts and self.aggregated(data) and fc & FC_SUBTYPE_QOS and len(mpdu) >= 26:
+            self.member(data, mpdu, fc, ("last", end))
+            return
+        self.respond(fcs(struct.pack("<HH", FC_CTS if rts else FC_ACK, 0) + mpdu[10:16]), end)
         if rts:
             return
         body = mpdu[24:]
@@ -151,15 +227,75 @@ class AccessPoint:
                       end + self.us(REPLY_US), "authentication")
         elif fc == FC_ASSOC_REQ:
             self.sta = mpdu[10:16]
-            body = struct.pack("<HHH", CAP, 0, 0xC001) + self.elements(ssid=False)
+            self.station_ht(body[4:])
+            body = struct.pack("<HHH", self.cap, 0, 0xC001) + self.elements(ssid=False)
             self.send(self.mgmt(FC_ASSOC_RESP, self.sta, body),
                       end + self.us(REPLY_US), "association response")
+        elif fc == FC_ACTION and body[:2] == bytes([CAT_BA, ADDBA_REQ]) and len(body) >= 9:
+            token, params, timeout, ssn = struct.unpack_from("<BHHH", body, 2)
+            self.log(f"AP ADDBA request, TID {params >> 2 & 15}, {params >> 6} MPDUs, "
+                     f"parameters {params:#06x}, SSN {ssn >> 4}")
+            self.send(self.mgmt(FC_ACTION, mpdu[10:16], bytes([CAT_BA, ADDBA_RESP, token]) +
+                                struct.pack("<HHH", 0, params, timeout)),
+                      end + self.us(REPLY_US), "ADDBA response")
         elif fc >> 2 & 3 == 2:
             self.arp(mpdu, end)
             self.data += 1
             dur = mpdu[2] | mpdu[3] << 8
             self.log(f"AP data {self.data} fc {fc:#06x} {len(mpdu)} bytes, duration {dur}, "
                      f"gap {'-' if gap is None else f'{gap:.1f}'} us, fifo {fifo}")
+
+    def station_ht(self, els):
+        """The HT capabilities of the station's Association Request."""
+        i = 0
+        while i + 2 <= len(els):
+            eid, n = els[i], els[i + 1]
+            if eid == EID_HT_CAP and n >= 19:
+                cap, params = struct.unpack_from("<HB", els, i + 2)
+                self.log(f"AP station's HT capabilities {cap:#06x}, A-MPDU parameters "
+                         f"{params:#04x}, MCS set {els[i + 5:i + 15].hex()}")
+                return
+            i += 2 + n
+        self.log("AP station without HT capabilities")
+
+    def aggregated(self, data):
+        """An HT PPDU with HT-SIG2's aggregation bit (txe.htsig())."""
+        ctl = self.chip.txe.phy_ctl()
+        return ctl is not None and ctl & txe.PHY_CTL_ENC == txe.ENC_HT and \
+            bool(data[3] & txe.HTSIG2_AGGREGATE)
+
+    def block_ack(self, tid, ssn, end, what):
+        seen = self.received.get(tid, ())
+        bitmap = sum(1 << ((sn - ssn) & 0xFFF) for sn in seen if (sn - ssn) & 0xFFF < BA_WINDOW)
+        self.respond(fcs(struct.pack("<HH", FC_BA, 0) + self.sta + self.bssid +
+                         struct.pack("<HHQ", tid << 12 | 0x0004, ssn << 4, bitmap)), end)
+        self.log(f"AP Block Ack to {what}, TID {tid}, SSN {ssn}, bitmap {bitmap:#018x}")
+
+    def member(self, data, mpdu, fc, role):
+        """An MPDU of the station's A-MPDU: its Block Ack SIFS after the last
+        one's end. The first one's PLCP is the A-MPDU's."""
+        kind, end = role
+        if not self.agg:
+            self.agg_plcp = data[:PLCP_LEN]
+        tid = mpdu[24] & 0xF if fc & FC_SUBTYPE_QOS else 0
+        sn = struct.unpack_from("<H", mpdu, 22)[0] >> 4
+        self.agg.append((tid, sn, len(mpdu)))
+        self.received.setdefault(tid, set()).add(sn)
+        if fc >> 2 & 3 == 2:
+            self.arp(mpdu, end)
+            self.data += 1
+        if kind != "last":
+            return
+        p, ssn = self.agg_plcp, self.agg[0][1]
+        self.received[tid] = {s for s in self.received[tid] if (s - ssn) & 0xFFF < BA_WINDOW}
+        self.log(f"AP A-MPDU of {len(self.agg)} MPDUs, {sum(m[2] for m in self.agg)} bytes, "
+                 f"SN {ssn}..{self.agg[-1][1]}, MCS {p[0] & 0x7F}, "
+                 f"{'40' if p[0] & txe.HTSIG1_BW40 else '20'} MHz, "
+                 f"{'short' if p[3] & txe.HTSIG2_SGI else 'long'} GI, HT-SIG length "
+                 f"{p[1] | p[2] << 8}")
+        self.last_end = end
+        self.block_ack(tid, ssn, end, "the A-MPDU")
+        self.agg = []
 
     def arp(self, mpdu, end):
         """An ARP request of the station, answered with the AP's address."""

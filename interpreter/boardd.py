@@ -49,7 +49,8 @@ chip gives (backplane.CHIPS), or with --bus those of a bus file
 (station.py) joins the driver's AP on the virtual chip and uploads to it;
 with --wps one (wps.py) takes the credential of the AP whose WPS button is
 pressed;
-with --ap an AP (accesspoint.py) answers the driver's station; with --air
+with --ap an AP (accesspoint.py) answers the driver's station, an HT one
+with --ap-ht; with --air
 the chip is a node on Revèrbd's air (airport.py). With
 --ssb-ids an SSB chip's cores identify themselves and reset (ssbagent.py).
 
@@ -239,7 +240,10 @@ def make_board(args, fallback):
         airport.AirPort(chip, args.air, args.node, b.event, board=b)
     if args.ap:
         accesspoint.AccessPoint(chip, args.ap_bssid, args.ap_ssid.encode(), args.ap_channel,
-                                b.event, wmm=args.ap_wmm, brcm=args.ap_brcm)
+                                b.event, wmm=args.ap_wmm, brcm=args.ap_brcm,
+                                ht=accesspoint.HT_SECONDARY.get(args.ap_ht),
+                                ht_cap=args.ap_ht_cap,
+                                density=args.ap_ht_density)
     return b
 
 
@@ -355,6 +359,15 @@ def add_options(ap):
                     "(default %(const)s)")
     ap.add_argument("--ap-brcm", type=lambda x: int(x, 0), metavar="FLAGS",
                     help="announce Broadcom's vendor element with these flags")
+    ap.add_argument("--ap-ht", choices=sorted(accesspoint.HT_SECONDARY),
+                    help="an HT AP of two streams, at 20 MHz or at 40 with the secondary "
+                    "channel above (40+) or below (40-) --ap-channel; with WMM")
+    ap.add_argument("--ap-ht-cap", type=lambda x: int(x, 0), default=accesspoint.HT_CAP,
+                    metavar="INFO", help="its HT capabilities info but the 40 MHz bit "
+                    "(default %(default)#06x)")
+    ap.add_argument("--ap-ht-density", type=int, choices=range(8), default=5, metavar="D",
+                    help="the minimum MPDU start spacing it asks for: 2^(D - 3) us, none "
+                    "for 0 (default 5, 4 us)")
 
 
 def serve(b, rx, tx):

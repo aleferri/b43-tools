@@ -354,6 +354,7 @@ class RxFrame:
     behind_ok: tuple = ()       # A-MPDU: the FCS verdicts of the MPDUs `behind`, good where it is shorter
     response: bool = False      # an ACK, CTS or Block Ack SIFS after the chip's frame: never deferred
     dbm: float = None           # its power at the antenna (Core.rx_rssi)
+    heard: object = None        # a peer's on a channel: called as the frame starts, False where the chip is tuned elsewhere
 
     @property
     def aggregate(self):
@@ -670,6 +671,8 @@ class RxEngine:
                 self.defer()
                 return
             at, f = self.queue.pop(0)
+            if f.heard is not None and not f.heard():
+                return
             self.start(max(at, self.air_end), f)
         f = self.frame
         if f is None or c.clock < self.t_plcp:
