@@ -109,6 +109,7 @@ for n in /sys/class/net/*; do
 		echo "== tx $n"
 		set -- $(echo "$TX" | tr , ' ')
 		ip addr add 10.0.0.2/24 dev "$n"
+		ip link set "$n" txqueuelen 10000
 		wltx "$n" "$@"
 	fi
 done

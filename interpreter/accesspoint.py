@@ -42,8 +42,16 @@ channel; A-MPDUs of 64 KiB, MPDUs `density` apart) and HT operation in its
 beacons and responses, and WMM, without which no station aggregates. It
 logs the HT capabilities of the station's Association Request and each
 A-MPDU's PLCP.
+
+With `air` (Channel) the path from the chip to the AP gets worse as the
+station's data goes by: an obstacle grows in front of the link, so that the
+higher rates lose MPDUs first, and interference takes out an RTS, a run of
+an A-MPDU's MPDUs or the AP's Block Ack. What is lost gets no answer, or a
+hole in the Block Ack's bitmap.
 """
 
+import math
+import random
 import struct
 
 import rxe
@@ -70,6 +78,42 @@ WMM_AC = ((0x03, 0xA4), (0x27, 0xA4), (0x42, 0x43), (0x62, 0x32))
 WMM_TXOP = (0, 0, 94, 47)       # in 32 us: VI 3.008 ms, VO 1.504 ms
 
 
+class Channel:
+    """The chip's frames at the AP. `clear` bytes of data arrive untouched;
+    over the next `over` bytes the link's `snr` dB lose `fade` dB, and the
+    share of PPDUs a burst of interference hits grows to `interference`. An
+    MPDU of 1500 bytes arrives half the time at the SNR its rate needs
+    (NEED for MCS 0 to 7 at 20 MHz, 3 dB more for a second stream and for
+    40 MHz, half a dB for the short guard interval), a legacy frame at 6 dB."""
+    NEED = (5.0, 8.0, 10.5, 13.5, 17.0, 21.0, 22.5, 24.0)
+    LEGACY_DB, STEEP = 6.0, 1.2
+
+    def __init__(self, snr, fade, interference, clear, over, seed=1):
+        self.snr, self.fade, self.interference = snr, fade, interference
+        self.clear, self.over, self.offered = clear, over, 0
+        self.rng = random.Random(seed)
+
+    def progress(self):
+        return min(1.0, max(0.0, (self.offered - self.clear) / self.over))
+
+    def arrives(self, need, nbytes):
+        margin = self.snr - self.fade * self.progress() - need
+        ok = 1 / (1 + math.exp(-self.STEEP * margin))
+        return self.rng.random() < ok ** (nbytes / 1500)
+
+    def legacy(self, nbytes):
+        return self.arrives(self.LEGACY_DB, nbytes)
+
+    def ht(self, plcp, nbytes):
+        mcs = plcp[0] & 0x7F
+        need = self.NEED[mcs % 8] + 3.0 * (mcs // 8) + (3.0 if plcp[0] & txe.HTSIG1_BW40 else 0) + \
+            (0.5 if plcp[3] & txe.HTSIG2_SGI else 0)
+        return self.arrives(need, nbytes)
+
+    def burst(self, share=1.0):
+        return self.rng.random() < self.interference * self.progress() * share
+
+
 def wmm_params(txop=WMM_TXOP):
     return bytes([0x00, 0x50, 0xF2, 0x02, 0x01, 0x01, 0x80, 0x00]) + \
         b"".join(bytes(ac) + struct.pack("<H", t) for ac, t in zip(WMM_AC, txop))
@@ -77,16 +121,17 @@ def wmm_params(txop=WMM_TXOP):
 
 class AccessPoint:
     def __init__(self, chip, bssid, ssid, channel, log, beacon_tu=100, wmm=None,
-                 brcm=None, ht=None, ht_cap=HT_CAP, density=5):
+                 brcm=None, ht=None, ht_cap=HT_CAP, density=5, air=None):
         self.chip, self.bssid, self.ssid, self.channel = chip, bssid, ssid, channel
         self.log, self.beacon_tu, self.brcm = log, beacon_tu, brcm
         self.wmm = WMM_TXOP if wmm is None and ht is not None else wmm
-        self.ht, self.density = ht, density
+        self.ht, self.density, self.air = ht, density, air
+        self.hit = range(0)         # the members of the A-MPDU on the air a burst takes out
         self.ht_cap = ht_cap | HT_CAP_40MHZ if ht else ht_cap & ~HT_CAP_40MHZ
         self.seq, self.sta, self.next_beacon = 0, None, None
         self.data, self.last_end = 0, None
         self.agg = []               # an A-MPDU's MPDUs so far: (TID, sequence number, bytes)
-        self.agg_plcp = None        # its first one's PLCP
+        self.agg_plcp, self.agg_ok = None, 0   # its first one's PLCP, those that arrived
         self.received = {}          # TID: the sequence numbers received
         sent = chip.txe.sent
         ap = self
@@ -218,6 +263,11 @@ class AccessPoint:
         if not rts and self.aggregated(data) and fc & FC_SUBTYPE_QOS and len(mpdu) >= 26:
             self.member(data, mpdu, fc, ("last", end))
             return
+        if self.air and self.sta and (self.air.burst(0.5) or not self.air.legacy(len(mpdu))
+                                      if rts or fc >> 2 & 3 != 2 else
+                                      not self.heard(data, mpdu)):
+            self.log(f"AP lost fc {fc:#06x}, {len(mpdu)} bytes")
+            return
         self.respond(fcs(struct.pack("<HH", FC_CTS if rts else FC_ACK, 0) + mpdu[10:16]), end)
         if rts:
             return
@@ -264,6 +314,14 @@ class AccessPoint:
         return ctl is not None and ctl & txe.PHY_CTL_ENC == txe.ENC_HT and \
             bool(data[3] & txe.HTSIG2_AGGREGATE)
 
+    def heard(self, data, mpdu):
+        """Whether a data MPDU of the station arrives (Channel)."""
+        self.air.offered += len(mpdu)
+        ctl = self.chip.txe.phy_ctl()
+        if ctl is not None and ctl & txe.PHY_CTL_ENC == txe.ENC_HT:
+            return self.air.ht(self.agg_plcp or data[:PLCP_LEN], len(mpdu))
+        return self.air.legacy(len(mpdu))
+
     def block_ack(self, tid, ssn, end, what):
         seen = self.received.get(tid, ())
         bitmap = sum(1 << ((sn - ssn) & 0xFFF) for sn in seen if (sn - ssn) & 0xFFF < BA_WINDOW)
@@ -276,26 +334,35 @@ class AccessPoint:
         one's end. The first one's PLCP is the A-MPDU's."""
         kind, end = role
         if not self.agg:
-            self.agg_plcp = data[:PLCP_LEN]
+            self.agg_plcp, self.agg_ok, self.hit = data[:PLCP_LEN], 0, range(0)
+            if self.air and self.air.burst():
+                first = self.air.rng.randrange(32)
+                self.hit = range(first, first + self.air.rng.randrange(4, 13))
         tid = mpdu[24] & 0xF if fc & FC_SUBTYPE_QOS else 0
         sn = struct.unpack_from("<H", mpdu, 22)[0] >> 4
+        ok = not self.air or (self.heard(data, mpdu) and len(self.agg) not in self.hit)
         self.agg.append((tid, sn, len(mpdu)))
-        self.received.setdefault(tid, set()).add(sn)
-        if fc >> 2 & 3 == 2:
-            self.arp(mpdu, end)
-            self.data += 1
+        if ok:
+            self.agg_ok += 1
+            self.received.setdefault(tid, set()).add(sn)
+            if fc >> 2 & 3 == 2:
+                self.arp(mpdu, end)
+                self.data += 1
         if kind != "last":
             return
         p, ssn = self.agg_plcp, self.agg[0][1]
-        self.received[tid] = {s for s in self.received[tid] if (s - ssn) & 0xFFF < BA_WINDOW}
+        self.received[tid] = {s for s in self.received.get(tid, ()) if (s - ssn) & 0xFFF < BA_WINDOW}
         self.log(f"AP A-MPDU of {len(self.agg)} MPDUs, {sum(m[2] for m in self.agg)} bytes, "
                  f"SN {ssn}..{self.agg[-1][1]}, MCS {p[0] & 0x7F}, "
                  f"{'40' if p[0] & txe.HTSIG1_BW40 else '20'} MHz, "
                  f"{'short' if p[3] & txe.HTSIG2_SGI else 'long'} GI, HT-SIG length "
-                 f"{p[1] | p[2] << 8}")
+                 f"{p[1] | p[2] << 8}" + (f", {self.agg_ok} arrive" if self.air else ""))
         self.last_end = end
+        got, self.agg, self.agg_plcp = self.agg_ok, [], None
+        if self.air and (not got or self.air.burst(0.25)):
+            self.log("AP no Block Ack to the A-MPDU" if not got else "AP Block Ack lost")
+            return
         self.block_ack(tid, ssn, end, "the A-MPDU")
-        self.agg = []
 
     def arp(self, mpdu, end):
         """An ARP request of the station, answered with the AP's address."""

@@ -243,7 +243,8 @@ def make_board(args, fallback):
                                 b.event, wmm=args.ap_wmm, brcm=args.ap_brcm,
                                 ht=accesspoint.HT_SECONDARY.get(args.ap_ht),
                                 ht_cap=args.ap_ht_cap,
-                                density=args.ap_ht_density)
+                                density=args.ap_ht_density,
+                                air=accesspoint.Channel(*args.ap_fade) if args.ap_fade else None)
     return b
 
 
@@ -365,6 +366,12 @@ def add_options(ap):
     ap.add_argument("--ap-ht-cap", type=lambda x: int(x, 0), default=accesspoint.HT_CAP,
                     metavar="INFO", help="its HT capabilities info but the 40 MHz bit "
                     "(default %(default)#06x)")
+    ap.add_argument("--ap-fade", metavar="SNR,FADE,INTERFERENCE,CLEAR,OVER[,SEED]",
+                    type=lambda x: tuple(float(v) for v in x.split(",")),
+                    help="the station's frames reach the AP through a channel that gets "
+                    "worse (accesspoint.Channel): a link of SNR dB that loses FADE dB, and "
+                    "bursts on a share INTERFERENCE of the PPDUs, after CLEAR bytes of data, "
+                    "over the next OVER bytes")
     ap.add_argument("--ap-ht-density", type=int, choices=range(8), default=5, metavar="D",
                     help="the minimum MPDU start spacing it asks for: 2^(D - 3) us, none "
                     "for 0 (default 5, 4 us)")
