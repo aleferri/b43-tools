@@ -126,7 +126,11 @@ listed in `baseline.json`. `--kvm` is faster but runs do not repeat, so more
 outputs fall out as noise.
 
 `--chip NAME` gives the board that chip's backplane (`boardd.py --chip`),
-whose models answer what the driver reads before a capture starts.
+whose models answer what the driver reads before a capture starts. `--bus
+FILE` takes the chip from a bus file instead (`boardd.py --bus`), as
+reverbd's `chips/bcm4360-rev0/bus.txt`. The PHY's version stays the
+capture's: for a bus file with another, change the capture's reads of 0x3e0
+to it.
 
 ## On the Northstar board
 

@@ -443,6 +443,8 @@ class Runner:
             cmd += ["--set", s]
         if self.args.chip:
             cmd += ["--chip", self.args.chip]
+        if self.args.bus:
+            cmd += ["--bus", self.args.bus]
         if self.args.d11 is not None:
             cmd += ["--d11", f"{self.args.d11:#x}", "--corerev", str(self.args.corerev)]
         if self.args.hold:
@@ -859,6 +861,8 @@ def main():
                     "(default: the other way round); out default map-BOARD-polls")
     ap.add_argument("--chip", help="the board has this chip's backplane (boardd.py "
                     "--chip): its models answer the attach")
+    ap.add_argument("--bus", metavar="FILE",
+                    help="the chip's backplane from a bus file instead (boardd.py --bus)")
     ap.add_argument("--northstar", metavar="OUT",
                     help="the guest is DD-WRT's wl on the bcm4708 board, build.sh's "
                     "OUT; QEMU a qemu-system-arm")
