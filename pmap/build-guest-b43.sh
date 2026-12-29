@@ -14,7 +14,8 @@
 # step mark MARK (boardd.py --station MARK), pings PEER if given, then WAIT
 # seconds, and prints the station table. With ROLE=sta it joins b43test
 # instead (iw connect), waits UPWAIT seconds and pings PEER (10.0.0.1 by
-# default) from IP (10.0.0.2).
+# default) from IP (10.0.0.2), then with TX=DST,COUNT,LEN[,PRIO] queues UDP
+# datagrams to DST (wltx.c).
 #
 #   B43_NEXT=... FW=... build-guest-b43.sh OUTDIR    -> OUTDIR/vmlinuz, OUTDIR/initrd.gz
 #
@@ -53,6 +54,7 @@ for a in sh mount insmod ip sleep cat echo poweroff ls dmesg nc ping; do
 	ln -sf busybox "$I/bin/$a"
 done
 "$CC" -static -Os -o "$I/bin/mark" "$HERE/mark.c"
+"$CC" -static -Os -o "$I/bin/wltx" "$HERE/wltx.c"
 M=root/usr/lib/modules/${KVER}-generic/kernel
 for m in net/wireless/cfg80211 lib/crypto/libarc4 net/mac80211/mac80211; do
 	zstd -dqf "$M/$m.ko.zst" -o "$I/lib/modules/${m##*/}.ko"
@@ -96,6 +98,11 @@ if [ -e /sys/class/net/wlan0 ] && [ "${ROLE:-ap}" = sta ]; then
 	iw dev wlan0 link
 	ip addr add "${IP:-10.0.0.2}/24" dev wlan0
 	ping -c "${PINGS:-5}" "${PEER:-10.0.0.1}"
+	if [ -n "${TX:-}" ]; then
+		echo "== tx"
+		set -- $(echo "$TX" | tr , ' ')
+		wltx wlan0 "$@"
+	fi
 elif [ -e /sys/class/net/wlan0 ]; then
 	ip link set wlan0 address "${MAC:-02:00:00:43:21:01}"
 	cat >/etc/hostapd.conf <<EOC

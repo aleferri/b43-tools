@@ -15,7 +15,7 @@ int main(int argc, char **argv)
 {
 	static char payload[1472];
 	struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(9) };
-	int fd, i, n, len, prio = 0;
+	int fd, i, n, len, prio = 0, sndbuf = 16 << 20;
 
 	if ((argc != 5 && argc != 6) || inet_pton(AF_INET, argv[2], &to.sin_addr) != 1) {
 		fprintf(stderr, "usage: wltx IFNAME DST COUNT LEN [PRIO]\n");
@@ -28,8 +28,10 @@ int main(int argc, char **argv)
 	if (len < 1 || len > (int)sizeof(payload))
 		len = sizeof(payload);
 	fd = socket(AF_INET, SOCK_DGRAM, 0);
-	if (fd < 0 || setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, argv[1],
-				 strlen(argv[1]) + 1) < 0 ||
+	if (fd < 0 || setsockopt(fd, SOL_SOCKET, SO_SNDBUFFORCE, &sndbuf,
+				 sizeof(sndbuf)) < 0 ||
+	    setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, argv[1],
+		       strlen(argv[1]) + 1) < 0 ||
 	    setsockopt(fd, SOL_SOCKET, SO_PRIORITY, &prio, sizeof(prio)) < 0) {
 		perror("wltx");
 		return 1;
