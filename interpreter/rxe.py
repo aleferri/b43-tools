@@ -126,6 +126,13 @@ The ucode's writes of SPR_RXE_FIFOCTL1:
               a PLCP: on the RT-AC56U one dropped at 0x86 bytes reaches
               0x48C. Not an A-MPDU member with others behind it, after which
               the next starts at once (below).
+  bit 2       before corerev 40, on a frame the ucode has not let stream:
+              the frame ends as with a drop, a hypothesis. 832.127's
+              ucode30_mimo writes 0x0004 for a frame whose PLCP event it
+              did not take, after a noise measurement the PLCP came in
+              (0x0F5C) and at the frame's end with BRC bit 6 clear
+              (0x0BD0), and goes back to its main loop, which comes there
+              again while COND_RX_COMPLETE is held.
 
 A push needs bit 0 set by the write, as it reads back latched from corerev
 40 on. What a ucode write leaves in SPR_RXE_FIFOCTL1, before corerev 40 the
@@ -482,6 +489,7 @@ class RxEngine:
             chip.m.spr[SPR_RXE_STAT40] = STAT40_B12
         self.frame = None
         self.queue = []             # (clock, RxFrame) still to start
+        self.flush_due = False      # FIFOCTL1 bit 2 rose since service(): the chip's handshake clears it first
         self.t_plcp = self.t_end = None
         self.received = 0           # bytes the PHY handed over
         self.held = 0               # bytes in the RX buffer
@@ -558,6 +566,7 @@ class RxEngine:
     def fifoctl1_written(self, old, new):
         """A ucode write of SPR_RXE_FIFOCTL1, `old` what it read before."""
         self.ctl_write = (old if self.ctl_write is None else self.ctl_write[0], new)
+        self.flush_due |= bool(new & ~old & FIFOCTL1_SUSPEND)
 
     def on_air(self):
         return self.chip.clock < self.air_end
@@ -958,6 +967,7 @@ class RxEngine:
             if ctl & FIFOCTL1_PUSH and not old & FIFOCTL1_PUSH and f is not None and self.pulsed:
                 self.stuck = True
                 self.log.append((c.clock, "push after the RX suspend pulse"))
+        flush, self.flush_due = c.hw.corerev < 40 and self.flush_due and not self.streaming, False
         if ctl & FIFOCTL1_STREAM and f is not None and not self.streaming and self.cut is None:
             self.streaming = True
             self.log.append((c.clock, "streams"))
@@ -984,12 +994,12 @@ class RxEngine:
             else:
                 self.push_due = (hdr, bool(ctl & FIFOCTL1_PAD))
                 self.log.append((c.clock, "push before the end"))
-        elif ctl & FIFOCTL1_DROP and f is not None and \
+        elif (ctl & FIFOCTL1_DROP or flush) and f is not None and \
                 not (f.member and self.held < PLCP_LEN + MEMBER_HELD):
             # a member whose bytes have not come yet is not there to be dropped: 784.2 writes
             # a bad member's drop twice within 1 us, and its Block Acks have holes
             self.dropped.append(f)
-            self.log.append((c.clock, "drop"))
+            self.log.append((c.clock, "drop" if ctl & FIFOCTL1_DROP else "flush"))
             if self.held < len(f.data) and not f.behind:
                 self.dropped_on_air = f
             self.end()
