@@ -731,6 +731,42 @@ CHIPS["43664"] = {
 }
 
 
+# BCM43228 of chip revision 0, package 8, the HP 182c's (b43-next-traces,
+# bcm43228-rev0/hp-182c): ChipCommon's identification, capabilities,
+# capabilities_ext and chip status, the PMU's capabilities, the EROM, word
+# for word, and the D11's iostatus are its attach capture's readings.
+# ChipCommon 0x25, D11 0x1E, PCIe 0x12, an SDIO device core. The radio is the
+# 2057 (rev 9 there), for its behaviours (devices.py); its identity is the
+# capture's.
+EROM_43228 = [
+    0x4BF80001, 0x25004211, 0x00000003, 0x18000005, 0x181000C5, 0x4BF81201,
+    0x1E004211, 0x00000103, 0x18001005, 0x181010C5, 0x4BF82001, 0x12084411,
+    0x00000203, 0x18002005, 0x08000135, 0x08000000, 0x0000013D, 0x80000000,
+    0x00000008, 0x80000000, 0x181020C5, 0x18104185, 0x4BF82901, 0x07004211,
+    0x00000303, 0x18003005, 0x181030C5, 0x43B13501, 0x00080201, 0x18000075,
+    0x00005000, 0x18105085, 0x43B13501, 0x00080201, 0x18100075, 0x0000A000,
+    0x18106085, 0x43B36701, 0x00000201, 0x18107005, 0x43B36601, 0x00000201,
+    0x18108005, 0x43B30101, 0x00000201, 0x18004005, 0x43BFFF01, 0x00080201,
+    0x00000035, 0x08000000, 0x10000035, 0x08000000, 0x18005035, 0x000FB000,
+    0x1810A035, 0xE7EF6008, 0x7FFFFFFF, 0x18109085, 0x0000000F,
+]
+
+CHIPS["43228"] = {
+    "chipid": 0x1480A8DC,
+    "caps": 0x18500000,
+    "caps_ext": 0x1,
+    "chipst": 0x6,
+    "pmucaps": 0x108C260A,
+    "erom": 0x18108000,
+    "erom_words": EROM_43228,
+    "host": 0x18002000,
+    "d11": (0x18001000, 30),
+    "radio": (0x2057, {}),
+    "iostatus": {0x18101000: 0x100C},
+    "components": components_of(EROM_43228),
+}
+
+
 def wrapper(name, base):
     """The wrapper of the chip's core at base."""
     for c in CHIPS[name]["components"]:
