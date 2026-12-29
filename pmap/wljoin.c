@@ -1,6 +1,6 @@
 /*
  * wljoin IFNAME SSID: has wl join SSID (WLC_SET_SSID on wl's private
- * ioctl), an open network, and waits up to 10 s for its carrier.
+ * ioctl), an open network, and waits up to 30 s for the association.
  */
 #include <net/if.h>
 #include <stdint.h>
@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include <linux/sockios.h>
 
+#define WLC_GET_BSSID	23
 #define WLC_SET_SSID	26
 
 struct wl_ioctl {
@@ -27,19 +28,15 @@ struct wlc_ssid {
 	unsigned char ssid[32];
 };
 
-static int carrier(const char *ifname)
+/* WLC_GET_BSSID fails until wl is associated. */
+static int associated(int fd, struct ifreq *ifr)
 {
-	char path[64], c = '0';
-	FILE *f;
+	unsigned char bssid[6];
+	struct wl_ioctl io = { .cmd = WLC_GET_BSSID, .buf = bssid,
+			       .len = sizeof(bssid) };
 
-	snprintf(path, sizeof(path), "/sys/class/net/%s/carrier", ifname);
-	f = fopen(path, "r");
-	if (!f)
-		return 0;
-	if (fread(&c, 1, 1, f) != 1)
-		c = '0';
-	fclose(f);
-	return c == '1';
+	ifr->ifr_data = (void *)&io;
+	return ioctl(fd, SIOCDEVPRIVATE, ifr) == 0;
 }
 
 int main(int argc, char **argv)
@@ -64,9 +61,8 @@ int main(int argc, char **argv)
 		perror("wljoin");
 		return 1;
 	}
-	close(fd);
-	for (i = 0; i < 100; i++) {
-		if (carrier(argv[1])) {
+	for (i = 0; i < 300; i++) {
+		if (associated(fd, &ifr)) {
 			printf("wljoin: %s joined %s\n", argv[1], argv[2]);
 			return 0;
 		}
