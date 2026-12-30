@@ -208,13 +208,20 @@ class VhtTest(unittest.TestCase):
         self.assertLessEqual(done[0], done[1])
 
     def test_contention(self):
-        """A SIFS after the response inside a burst, else the slots of
-        SPR_IFS_BKOFFDELAY besides."""
+        """A SIFS after the response inside a burst (an open TXOP), else the
+        slots of SPR_IFS_BKOFFDELAY besides: a new access after a received
+        frame or the chip's own response / beacon when no TXOP is open."""
         c, t = start(42, [frame(1), frame(2)])
         c.clock = c.rxe.ended = 1000
         c.m.spr[txe.SPR_IFS_BKOFFDELAY] = 7
         c.m.spr[txe.SPR_TXE0_CTL] = 0x4001
         self.assertEqual(t.contention(20), c.sifs_us() * c.mhz)
+        c.rxe.ended_response = True
+        self.assertEqual(t.contention(20), (c.sifs_us() + 7 * 9) * c.mhz)
+        t.txop_until = c.clock + 1000
+        self.assertEqual(t.contention(20), c.sifs_us() * c.mhz)
+        t.txop_until = None
+        c.rxe.ended_response = None
         c.m.spr[txe.SPR_TXE0_CTL] = 0x481D
         self.assertEqual(t.contention(20), (c.sifs_us() + 7 * 9) * c.mhz)
         t.mpdus_sent = t.agg_mpdus
@@ -295,6 +302,15 @@ class VhtTest(unittest.TestCase):
         self.assertTrue(t.launch_mpdu())
         self.assertTrue(t.launch_mpdu())
         self.assertEqual((t.sent, t.mpdus_sent), ([], 2))
+
+    def test_refused_beacon_words(self):
+        """A frame handed over and launched while the engine still holds a
+        beacon's CCK PHY control word is refused; with its own words it goes."""
+        for word0, sent in ((0x0044, 0), (0x81C7, 1)):
+            c, t = start(42, [frame(1)])
+            c.tx_chains, c.m.spr[txe.SPR_TXE0_PHY_CTL] = 7, word0
+            self.assertTrue(t.launch_mpdu())
+            self.assertEqual(len(t.sent), sent)
 
     def test_default_engine_unchanged(self):
         for rev in (40, 42):
