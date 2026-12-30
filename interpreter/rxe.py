@@ -506,6 +506,7 @@ class RxEngine:
         self.dropped = []           # RxFrame
         self.log = []               # (clock, event)
         self.ended = None           # clock the last frame ended on the air
+        self.ended_response = None  # whether that frame was a response (an ACK / CTS / Block Ack) to the chip's frame
         self.rx_buffer = None       # bytes a frame not streaming is cut at; None: no limit
         self.phy143_chip = False    # corerev 40+: PHY 0x143 as the BCM4352 reads at the PLCP; False: sub-bands only
         self.restart40 = False      # corerev 40+: FIFOCTL1 bit 6 written mid-frame restarts the copy (the chip)
@@ -792,6 +793,7 @@ class RxEngine:
                 spr[SPR_RXE_NEXT] = (len(f.behind[0]) & 0x0FFF) if f.behind else NEXT_NONE
             self.log.append((c.clock, "complete"))
             self.ended = c.clock
+            self.ended_response = bool(f.response)
             if self.push_due:
                 hdr, pad = self.push_due
                 if hdr is None:

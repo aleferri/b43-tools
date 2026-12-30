@@ -1016,9 +1016,24 @@ class TxEngine40(TxEngine):
         if self.mpdus_sent >= self.agg_mpdus or not c.mhz:
             return ifs
         gap = c.sifs_us()
-        if spr.get(SPR_TXE0_CTL, 0) & TXE40_CTL_CONTEND:
+        own_end = self.air_span[1] if self.air_span else 0
+        heard = (c.rxe.ended or 0) >= own_end
+        # A new access rather than a burst: the medium last carried a frame
+        # that was no response to ours (a station's own frame), or the chip's
+        # own response or beacon. On the RT-AC66U B1 (BCM4360, open ucode
+        # armed 0x4001) a handed-over frame waited across a station's frame
+        # and the response to it: the engine's set-up for it had to be
+        # restored then (b1bcnprot, b43-next#18: ~1000 such waits in 4 s of
+        # TCP), where SIFS alone never let it wait.
+        # 784.2's own TCP download on the same chip: the next data PPDU a
+        # median 300-400 us after the block ack (b1tcpshape), not a SIFS: a
+        # burst holds only inside an open TXOP
+        txop = self.txop_until is not None and c.clock < self.txop_until
+        new_access = not txop and ((heard and c.rxe.ended_response is not None) or
+                                   (not heard and getattr(self, "last_own", None) is not None))
+        if spr.get(SPR_TXE0_CTL, 0) & TXE40_CTL_CONTEND or new_access:
             gap += c.slot_us() * spr.get(SPR_IFS_BKOFFDELAY, 2)
-        idle = max(c.rxe.ended or 0, self.air_span[1] if self.air_span else 0)
+        idle = max(c.rxe.ended or 0, own_end)
         return max(1, int(idle + gap * c.mhz) - c.clock)
 
     def contend(self):
@@ -1319,7 +1334,9 @@ class TxEngine40(TxEngine):
         (launch_mpdu()), 0x8000 alone the beacon (launch_beacon()); what the
         model cannot send keeps TxEngine's conditions alone."""
         if from_fifo and self.launch_mpdu():
+            self.last_own = "data"
             return
+        self.last_own = "other"
         if not from_fifo and self.launch_beacon():
             return
         super().launch(chunk, from_fifo)
@@ -1344,6 +1361,16 @@ class TxEngine40(TxEngine):
             c.m.spr[self.AQM.aggidx] = min(self.mpdus_sent, self.agg_mpdus - 1)
         plcp = c.m.spr.get(SPR_TXE40_SIG_LO, 0).to_bytes(2, "little")
         err = self.refused(plcp) if k == 0 else 0
+        # The engine's PHY control word left at a beacon's (CCK encoding, as
+        # the beacon path writes it) while a non-CCK frame was handed over:
+        # on the RT-AC66U B1 a frame re-armed after our beacon / response
+        # without its own PHY words put back ended in a PHY TX error every
+        # time (b1bcnsplit, b43-next#18: 27-30 errors per 4 s of TCP without
+        # the restore, 0 with it)
+        if k == 0 and not err and len(frames[0]) > 25 and \
+                c.m.spr.get(SPR_TXE0_PHY_CTL, 0) & PHY_CTL_ENC == ENC_CCK and \
+                frames[0][24] & PHY_CTL_ENC != ENC_CCK:
+            err = TXERR_OTHER
         if err:
             self.on_ppdu = None
             self.mpdu_launched = self.unanswered[self.cur] = True
