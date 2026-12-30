@@ -438,11 +438,11 @@ class TxEngine:
         """Whether the PSM does not stop on nap."""
         return False
 
-    def air(self, chunk):
+    def air(self, chunk, phy=None):
         """(preamble, whole) air time of chunk in PSM instructions, (0, 0)
-        if not known."""
+        if not known; phy its PHY control word (default SPR 0x086's)."""
         c = self.chip
-        us = air_us(chunk[:6], c.m.spr.get(SPR_TXE0_PHY_CTL, 0)) \
+        us = air_us(chunk[:6], c.m.spr.get(SPR_TXE0_PHY_CTL, 0) if phy is None else phy) \
             if len(chunk) >= 6 and c.mhz else None
         return (0, 0) if us is None else (int(us[0] * c.mhz), int(us[1] * c.mhz))
 
@@ -826,6 +826,11 @@ WATCHED40 = (SPR_TXE0_CTL, SPR_TXE40_FIFO, SPR_TXE40_CMD, SPR_TXSTAT40_CMD, SPR_
 # b43-next does: its auth response on the R7000 (Revèrbd, a 169-byte FIFO 3
 # frame) carries the CCK PLCP of its 45 bytes at 1 Mb/s there.
 TXH40_PLCP = 30
+# An A-MPDU's encoding: the TX header's PHY control word 0 (b43_txhdr_ac rate[0], byte 24 here, the ucode's word 10 of its copy
+# behind the 4-byte offload header), bits 1:0, not SPR 0x086's. On the RT-AC66U B1 (BCM4360, open ucode with a counter at each
+# aggregate start, b1physnap 2026-12-29) SPR 0x086 held 0x0045 or 0x0000 at 35 of 293 aggregate starts, and every one of those
+# A-MPDUs went out HT on the air (a station monitor: 0 legacy data frames). The rest of the word (chains, power) stays SPR 0x086's.
+TXH40_PHYCTL0 = 24
 # The beacon templates in template RAM (b43-next main.c's b43_tpl_layout_ac_*,
 # from what each driver writes): 12 header bytes, the PLCP at byte 3 (OFDM) or
 # 6 (CCK), then the frame; their total length in SHM bytes 0x18 and 0x1A
@@ -1287,6 +1292,23 @@ class TxEngine40(TxEngine):
         """The PLCP of the frames' rate: TXH40_PLCP's."""
         return bytes(frames[0][TXH40_PLCP:TXH40_PLCP + PLCP_LEN])
 
+    def frame_phy(self, frames):
+        """The PHY control word frames go out with: SPR 0x086's, for an
+        A-MPDU with the encoding of the TX header's word 0
+        (TXH40_PHYCTL0)."""
+        spr = self.chip.m.spr.get(SPR_TXE0_PHY_CTL, 0)
+        f = frames[0] if frames else b""
+        if len(f) < TXH40_PHYCTL0 + 2 or not f[6] & AC_MAC_AMPDU:
+            return spr
+        return spr & ~PHY_CTL_ENC | (f[TXH40_PHYCTL0] | f[TXH40_PHYCTL0 + 1] << 8) & PHY_CTL_ENC
+
+    def launch_phy(self):
+        """The PHY control word of the PPDU launch_mpdu() builds (frame_phy()),
+        else SPR 0x086's."""
+        if self.on_ppdu_phy is not None:
+            return self.on_ppdu_phy
+        return self.chip.m.spr.get(SPR_TXE0_PHY_CTL, 0)
+
     def ppdu(self, frames):
         """The PLCP of the rate the ucode sends at (rate_plcp()), the PSDU of
         frames (an A-MPDU for MPDUs of a block ack session, else the MPDU)
@@ -1308,7 +1330,7 @@ class TxEngine40(TxEngine):
         """plcp as the PHY sends it: an HT-SIG with length, the aggregation
         bit, its CRC and tail, which the TX header has not; as it is with
         another encoding."""
-        if self.chip.m.spr.get(SPR_TXE0_PHY_CTL, 0) & PHY_CTL_ENC != ENC_HT:
+        if self.launch_phy() & PHY_CTL_ENC != ENC_HT:
             return bytes(plcp)
         return htsig(plcp[0] & 0x7F, length, plcp[3] | (HTSIG2_AGGREGATE if aggregate else 0),
                      bool(plcp[0] & HTSIG1_BW40))
@@ -1320,8 +1342,8 @@ class TxEngine40(TxEngine):
     def ppdu_air(self, plcp, length):
         """air() of a PPDU up to length bytes of its PSDU."""
         c = self.chip
-        if c.m.spr.get(SPR_TXE0_PHY_CTL, 0) & PHY_CTL_ENC != ENC_VHT:
-            return self.air(self.plcp_len(plcp, length))
+        if self.launch_phy() & PHY_CTL_ENC != ENC_VHT:
+            return self.air(self.plcp_len(plcp, length), self.launch_phy())
         us = vht_us(plcp, length - AMPDU_DELIM) or (0, 0)
         return tuple(int(t * c.mhz) for t in us)
 
@@ -1378,8 +1400,8 @@ class TxEngine40(TxEngine):
         if k and self.on_ppdu is None or err:
             return True             # the MPDUs of a refused PPDU
         if k == 0:
+            self.on_ppdu_phy = self.frame_phy(frames)
             self.on_ppdu = self.ppdu(frames)
-            self.on_ppdu_phy = c.m.spr.get(SPR_TXE0_PHY_CTL, 0)
             self.ppdu_start = c.clock + self.hold()
             plcp, psdu, _ends = self.on_ppdu
             air = self.ppdu_air(plcp, len(psdu))[1]
@@ -1948,14 +1970,14 @@ class TxEngine4360(TxEngine40):
         self.formats.append(self.phy_ctl())
         super().to_sent(clock, fifo, chunk, role)
 
-    def air(self, chunk):
+    def air(self, chunk, phy=None):
         if isinstance(chunk, VhtAggregate):
             us = vht_us(chunk[:PLCP_LEN], len(chunk) - PLCP_LEN - 4)
             return tuple(int(t * self.chip.mhz) for t in us)
-        if chunk and self.phy_ctl() & PHY_CTL_ENC == ENC_VHT:
+        if chunk and (self.phy_ctl() if phy is None else phy) & PHY_CTL_ENC == ENC_VHT:
             us = vht_us(chunk[:PLCP_LEN], len(chunk) - PLCP_LEN + FCS_LEN)
             return tuple(int(t * self.chip.mhz) for t in us) if us and self.chip.mhz else (0, 0)
-        return super().air(chunk)
+        return super().air(chunk, phy)
 
     def psdu(self, data, phy=None):
         # The PSM and local peer see the MPDU. The medium gets the
