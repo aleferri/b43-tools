@@ -30,13 +30,25 @@ def test_lencalc_unknown_formats():
     assert txe.lencalc(2, 0x0000, 0, 100) is None   # not an L-SIG rate
 
 
-def test_lencalc_leaves_vht_alone():
-    # 784.2 sends a single VHT frame with 0x220 = 6 and the VHT-SIG-A in 0x221 / 0x222 (b1hdr VHT20, 78 bytes)
-    assert txe.lencalc(6, 0x07F4, 0x0480, 0x0052) is None
+# VHT frames, command 6 with the VHT-SIG-A in 0x221 / 0x222: TX time (0x225) as read back on the chip
+VHT_CHIP = [
+    ((6, 0x07F6, 0x9580, 0x008E), 0x0030),  # B1 784.2: VHT80 MCS 9 NSS 2 LDPC short GI, 142 bytes (b1sig80)
+    ((6, 0x07F6, 0x8580, 0x008E), 0x0030),  # MCS 8, short GI
+    ((6, 0x07F6, 0x4480, 0x008E), 0x0030),  # MCS 4, long GI
+    ((6, 0x07F6, 0x1D80, 0x008E), 0x003C),  # MCS 1, short GI: the LDPC extra symbol
+    ((6, 0x03F4, 0x0080, 0x0182), 0x0208),  # AC56U open ucode: VHT20 MCS 0 NSS 1 BCC, 386 bytes (ac56lat80s)
+    ((6, 0x03F4, 0x0080, 0x0056), 0x0098),  # 86 bytes
+]
+
+
+def test_lencalc_vht_matches_the_chip():
+    for args, us in VHT_CHIP:
+        got = txe.lencalc(*args)
+        assert got is not None and got[1] == us, (args, got)
 
 
 if __name__ == "__main__":
     test_lencalc_matches_the_chip()
     test_lencalc_unknown_formats()
-    test_lencalc_leaves_vht_alone()
+    test_lencalc_vht_matches_the_chip()
     print("ok")
