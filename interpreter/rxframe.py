@@ -118,6 +118,14 @@ def setup(fwdir, ucode, initvals=(), phy_type=0x2):
                       phy_type, fwmatrix.BEACON, tx=(20, 10, 30), mhz=80)
     chip = ls.chip
     chip.m.shm[0x10] = 2352
+    # The slot time as b43-next sets it on corerev 42 and later (main.c
+    # b43_set_slot_time(): MMIO IFSSLOT 0x684 = 510 + slot, SHM SLOTT word
+    # 0x0008 = slot), 9 us on 5 GHz. ucode42 (784.2) derives SPR 0x083 from
+    # it: 0x0180 with 9, as the chip reads under 784.2, 0x01D8 with the
+    # initvals' 20.
+    if corerev >= 42:
+        chip.m.shm[0x08] = 9
+        chip.m.spr[(0x684 - 0x400) >> 1] = 510 + 9
     # B43_SHM_SH_MIMO_MAXSYM as b43-next writes it with HT on the N-PHY
     # (b43_chip_init) and on the AC-PHY (phy_ac.c): with 0 the mimo ucodes
     # and ucode42 (784.2) drop every HT frame at the mark.
