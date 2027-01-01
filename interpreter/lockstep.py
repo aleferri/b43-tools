@@ -127,7 +127,11 @@ class Lockstep:
         self.rec = Recorder()
         devices = None
         if phy_ver is not None:
-            devices = {"phy": vchip.RegisterFile("phy", {0: phy_ver & 0xFFFF})}
+            # The PHY with its type's behaviours (devices.PHY_BEHAVIOURS: the
+            # busy bits a ucode polls, such as the AC-PHY's I/Q estimator
+            # start in 0x270), the type from PHY_VER bits 11:8
+            import devices as _devices
+            devices = {"phy": _devices.phy_device(phy_ver >> 8 & 0xF, {0: phy_ver & 0xFFFF})}
         self.chip = vchip.Chip(prog, hw, devices, inits, tx, mhz, self.rec,
                                bus_latency=bus_latency)
         self.rec.chip = self.chip
