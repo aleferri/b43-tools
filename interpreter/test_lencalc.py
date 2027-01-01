@@ -41,6 +41,12 @@ VHT_CHIP = [
 ]
 
 
+def test_vht_psdu_matches_the_chip():
+    # AC56U open ucode: VHT40 MCS 2 short GI BCC, 386 bytes -> 0x226 0x0061, 0x22B 0x0192 (ac56lc), 20 symbols (0x229 0x14)
+    assert txe.vht_psdu(0x03F5, 0x2180, 0x0182) == (0x0061, 0x0192)
+    assert txe.lencalc(6, 0x03F5, 0x2180, 0x0182)[0] == 0x14
+
+
 def test_lencalc_vht_matches_the_chip():
     for args, us in VHT_CHIP:
         got = txe.lencalc(*args)
@@ -51,4 +57,5 @@ if __name__ == "__main__":
     test_lencalc_matches_the_chip()
     test_lencalc_unknown_formats()
     test_lencalc_vht_matches_the_chip()
+    test_vht_psdu_matches_the_chip()
     print("ok")

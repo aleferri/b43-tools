@@ -789,6 +789,7 @@ SPR_TXE40_LENCALC, SPR_TXE40_LENCALC_OUT = 0x220, 0x225
 # (0x326 / 0x327) from them, so with 0 here it wrote 0x000B and 0.
 SPR_LENCALC_PLCP0, SPR_LENCALC_PLCP1, SPR_LENCALC_LEN = 0x221, 0x222, 0x223
 SPR_LENCALC_SYMBOLS = 0x229
+SPR_LENCALC_SIGB, SPR_LENCALC_PSDU = 0x226, 0x22B   # a VHT PPDU's SIG-B length (words), PSDU_LENGTH: vht_psdu()
 LENCALC_ENC = {4: ENC_HT, 6: ENC_HT, 2: ENC_OFDM}   # 0x220's command: an HT frame, an aggregate, a legacy one
 
 
@@ -855,6 +856,31 @@ def vht_txtime(plcp0, plcp1, length):
         n_sym = -(-(8 * length + 16 + 6) // n_dbps)
     pre = 36 + 4 * HT_LTFS[nsts]
     return n_sym, pre + (4 * -(-(n_sym * 9) // 10) if sgi else 4 * n_sym)
+
+
+def vht_psdu(plcp0, plcp1, length):
+    """(VHT-SIG-B length field, PSDU_LENGTH) the length calculator also gives
+    for a VHT PPDU (command 6): SPR 0x226 = the length in 4-byte words,
+    ceil(length / 4); SPR 0x22B = 802.11ac's PSDU_LENGTH, the bytes the PHY
+    takes for the data symbols, floor((N_SYM x N_DBPS - 16 - 6) / 8) with BCC
+    (one encoder), floor((N_SYM x N_DBPS - 16) / 8) with LDPC (N_SYM without
+    its extra symbol). The MAC delivers them: the MPDUs and delimiters, then
+    EOF padding. On the RT-AC56U's BCM4352 under the open ucode (VHT40 MCS 2
+    short GI BCC, 386 bytes: 20 symbols) 0x226 = 0x0061 and 0x22B = 0x0192
+    (ac56lc); HT commands leave 0x22B at 0."""
+    bw, stbc, nsts = plcp0 & 3, plcp0 >> 3 & 1, (plcp0 >> 10 & 7) + 1
+    a2 = plcp1 >> 8
+    ldpc, mcs = a2 >> 2 & 1, a2 >> 4 & 0xF
+    if bw not in VHT_TONES or mcs > 9 or nsts not in HT_LTFS:
+        return None
+    nss = nsts // 2 if stbc else nsts
+    bpsc, num, den = VHT_MCS[mcs]
+    n_dbps = VHT_TONES[bw] * bpsc * nss * num // den
+    if ldpc:
+        n_sym = -(-(8 * length + 16) // n_dbps)
+        return -(-length // 4), (n_sym * n_dbps - 16) // 8
+    n_sym = -(-(8 * length + 16 + 6) // n_dbps)
+    return -(-length // 4), (n_sym * n_dbps - 16 - 6) // 8
 
 
 AC_TXH_LEN = 128                # b43_txhdr_ac, the offload header included
@@ -1209,6 +1235,10 @@ class TxEngine40(TxEngine):
                 spr[SPR_TXE40_LENCALC_OUT] = out[1] if out else 0
                 if out:
                     spr[SPR_LENCALC_SYMBOLS] = out[0]
+                psdu = vht_psdu(spr.get(SPR_LENCALC_PLCP0, 0), spr.get(SPR_LENCALC_PLCP1, 0),
+                                spr.get(SPR_LENCALC_LEN, 0)) if value & ~1 == 6 else None
+                if psdu:
+                    spr[SPR_LENCALC_SIGB], spr[SPR_LENCALC_PSDU] = psdu
             return
         if n == SPR_TXSTAT40_CMD:
             # bit 7: the next package, written from 16-bit slot (bits 2:0)
