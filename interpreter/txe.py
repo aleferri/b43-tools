@@ -752,6 +752,7 @@ SPR_AQM_BASSN, SPR_AQM_REFSN = 0x207, 0x208
 SPR_AQM_UPDBA = 0x216           # AQMUpdBA0..3
 SPR_AQM_AGGPARAMS = 0x20B       # AQMAggParams: MPDUs less one in 5:0, window less one in 11:6
 SPR_AQM_AGGSTATS = 0x210        # AQMAggStats: MPDUs in 6:0, a reason in 15:13
+AGG_REASON_DONE = 4 << 13       # AQMAggStats 15:13 once the aggregate is done (784.2 on the chip: always 4)
 SPR_AQM_AGGLEN = 0x211          # AQMAggLenLow, AQMAggLenHi in 0x212
 SPR_AQM_AGGIDX = 0x213          # AQMAggIdx: the MPDU of the hand-over to send next
 SPR_AQM_ACKCNT, SPR_AQM_CONSCNT = 0x21A, 0x21B
@@ -1699,8 +1700,12 @@ class TxEngine40(TxEngine):
         from ucode40's check of it; ucode42 reads neither the epoch nor the
         MPDUs after the first.
         AQMAggLen is the A-MPDU's length, a delimiter before each MPDU and
-        each but the last padded to 4 bytes; the reason in AQMAggStats stays
-        0."""
+        each but the last padded to 4 bytes. AQMAggStats gets the count in
+        6:0 and reason 4 in 15:13 (AGG_REASON_DONE): the chip's latches
+        under 784.2 read reason 4 on every aggregate and lone MPDU (0x8001
+        on the BCM4352, 0x8082 / 0x8103 / 0x8286 / 0x8790 / 0x8994 on the
+        BCM4360, b43-next#18); an open ucode's also read reason 3 (0x6001)
+        before that, which the aggregate here, done at once, never shows."""
         spr = self.chip.m.spr
         q, k = self.fifos[fifo], self.fetched[fifo]
         if k >= len(q):
@@ -1722,7 +1727,7 @@ class TxEngine40(TxEngine):
             length = more
             n += 1
         self.fetched[fifo] = k + n
-        spr[self.AQM.aggstats] = n
+        spr[self.AQM.aggstats] = n | AGG_REASON_DONE
         if self.AQM.aggidx is not None:
             spr[self.AQM.aggidx] = 0
         if self.AQM.aggmpdus is not None:
