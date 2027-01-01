@@ -790,6 +790,13 @@ SPR_TXE40_LENCALC, SPR_TXE40_LENCALC_OUT = 0x220, 0x225
 SPR_LENCALC_PLCP0, SPR_LENCALC_PLCP1, SPR_LENCALC_LEN = 0x221, 0x222, 0x223
 SPR_LENCALC_SYMBOLS = 0x229
 SPR_LENCALC_SIGB, SPR_LENCALC_PSDU = 0x226, 0x22B   # a VHT PPDU's SIG-B length (words), PSDU_LENGTH: vht_psdu()
+SPR_LENCALC_SIGB_HI, SPR_LENCALC_LSIG = 0x227, 0x228  # VHT-SIG-B's reserved ones above the length, the L-SIG LENGTH
+# The calculator's further outputs, read back on the RT-AC56U's BCM4352 (ac56lc, 2027-01-01): 0x228 = the L-SIG LENGTH for its TX
+# time, ceil((0x225 - 20) / 4) * 3 - 3 (HT command 4: 0x000F at 44 us, 0x002A at 80 us; VHT: 0x0042 at 112 us, 784.2's 0x003C at
+# 104 us and 0x0045 at 116 us); for a VHT PPDU 0x227 = VHT-SIG-B's reserved bits above its length field in SIG-B bits 31:16 (0x0018 at
+# 40 MHz, 784.2's 0x0060 at 80 MHz). 784.2 copies 0x228 into the L-SIG (SPR 0x321, with rate 6 Mb/s 0x000B) and 0x226 / 0x227 into
+# VHT-SIG-B (0x326 / 0x327); without them the model's 784.2 wrote 0x000B and 0 there.
+VHT_SIGB_RSVD = {0: 0x000E, 1: 0x0018, 2: 0x0060}
 LENCALC_ENC = {4: ENC_HT, 6: ENC_HT, 2: ENC_OFDM}   # 0x220's command: an HT frame, an aggregate, a legacy one
 
 
@@ -1235,10 +1242,14 @@ class TxEngine40(TxEngine):
                 spr[SPR_TXE40_LENCALC_OUT] = out[1] if out else 0
                 if out:
                     spr[SPR_LENCALC_SYMBOLS] = out[0]
+                    # the L-SIG LENGTH for the TX time: 3 bytes per 4 us after the
+                    # 20 us legacy preamble, less 3 (HT mixed and VHT)
+                    spr[SPR_LENCALC_LSIG] = max(0, -(-(out[1] - 20) // 4) * 3 - 3)
                 psdu = vht_psdu(spr.get(SPR_LENCALC_PLCP0, 0), spr.get(SPR_LENCALC_PLCP1, 0),
                                 spr.get(SPR_LENCALC_LEN, 0)) if value & ~1 == 6 else None
                 if psdu:
                     spr[SPR_LENCALC_SIGB], spr[SPR_LENCALC_PSDU] = psdu
+                    spr[SPR_LENCALC_SIGB_HI] = VHT_SIGB_RSVD.get(spr.get(SPR_LENCALC_PLCP0, 0) & 3, 0)
             return
         if n == SPR_TXSTAT40_CMD:
             # bit 7: the next package, written from 16-bit slot (bits 2:0)

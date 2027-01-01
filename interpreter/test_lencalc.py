@@ -47,6 +47,15 @@ def test_vht_psdu_matches_the_chip():
     assert txe.lencalc(6, 0x03F5, 0x2180, 0x0182)[0] == 0x14
 
 
+def test_lsig_and_sigb_hi_match_the_chip():
+    # L-SIG LENGTH = ceil((TX time - 20) / 4) * 3 - 3, read back in SPR 0x228 (ac56lc)
+    for us, want in ((44, 0x000F), (80, 0x002A), (112, 0x0042), (104, 0x003C), (116, 0x0045)):
+        assert max(0, -(-(us - 20) // 4) * 3 - 3) == want
+    assert txe.VHT_SIGB_RSVD[1] == 0x0018 and txe.VHT_SIGB_RSVD[2] == 0x0060
+    # ours at VHT40 MCS 2: TX time 0x70 = 112 us
+    assert txe.lencalc(6, 0x03F5, 0x2180, 0x0182)[1] == 0x70
+
+
 def test_lencalc_vht_matches_the_chip():
     for args, us in VHT_CHIP:
         got = txe.lencalc(*args)
@@ -58,4 +67,5 @@ if __name__ == "__main__":
     test_lencalc_unknown_formats()
     test_lencalc_vht_matches_the_chip()
     test_vht_psdu_matches_the_chip()
+    test_lsig_and_sigb_hi_match_the_chip()
     print("ok")
