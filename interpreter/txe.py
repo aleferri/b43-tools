@@ -780,9 +780,23 @@ SPR_TXE40_LENCALC, SPR_TXE40_LENCALC_OUT = 0x220, 0x225
 # long / short GI, 0x01F0 / 0x01C4 at MCS 3, 0x00CC at MCS 7 short, 0x0074 at
 # HT40 MCS 7 short; idle, a 6 Mb/s beacon 0x002C symbols and 0x00C4 us (20 us
 # of preamble). The time is air_us()'s for the PLCP (measured: one stream at 20
-# and 40 MHz, legacy at 6 Mb/s); a VHT PLCP is not computed.
+# and 40 MHz, legacy at 6 Mb/s). A VHT frame (command 6 with the VHT-SIG-A in
+# 0x221 / 0x222) gets 802.11ac's TXTIME, vht_txtime(): on the RT-AC66U B1's BCM4360
+# under 784.2 (VHT80, two streams, LDPC, 142 bytes) 0x0030 at MCS 9 / 8 short GI
+# and MCS 4 long GI, 0x003C at MCS 1 short GI (the LDPC extra symbol), and on
+# the RT-AC56U's BCM4352 under the open ucode (VHT20 MCS 0 BCC) 0x0208 for 386
+# bytes and 0x0098 for 86; 784.2 builds the L-SIG (0x321) and VHT-SIG-B
+# (0x326 / 0x327) from them, so with 0 here it wrote 0x000B and 0.
 SPR_LENCALC_PLCP0, SPR_LENCALC_PLCP1, SPR_LENCALC_LEN = 0x221, 0x222, 0x223
 SPR_LENCALC_SYMBOLS = 0x229
+SPR_LENCALC_SIGB, SPR_LENCALC_PSDU = 0x226, 0x22B   # a VHT PPDU's SIG-B length (words), PSDU_LENGTH: vht_psdu()
+SPR_LENCALC_SIGB_HI, SPR_LENCALC_LSIG = 0x227, 0x228  # VHT-SIG-B's reserved ones above the length, the L-SIG LENGTH
+# The calculator's further outputs, read back on the RT-AC56U's BCM4352 (ac56lc, 2027-01-01): 0x228 = the L-SIG LENGTH for its TX
+# time, ceil((0x225 - 20) / 4) * 3 - 3 (HT command 4: 0x000F at 44 us, 0x002A at 80 us; VHT: 0x0042 at 112 us, 784.2's 0x003C at
+# 104 us and 0x0045 at 116 us); for a VHT PPDU 0x227 = VHT-SIG-B's reserved bits above its length field in SIG-B bits 31:16 (0x0018 at
+# 40 MHz, 784.2's 0x0060 at 80 MHz). 784.2 copies 0x228 into the L-SIG (SPR 0x321, with rate 6 Mb/s 0x000B) and 0x226 / 0x227 into
+# VHT-SIG-B (0x326 / 0x327); without them the model's 784.2 wrote 0x000B and 0 there.
+VHT_SIGB_RSVD = {0: 0x000E, 1: 0x0018, 2: 0x0060}
 LENCALC_ENC = {4: ENC_HT, 6: ENC_HT, 2: ENC_OFDM}   # 0x220's command: an HT frame, an aggregate, a legacy one
 
 
@@ -792,7 +806,8 @@ def lencalc(cmd, plcp0, plcp1, length):
     time; None where the model does not know the format."""
     enc = LENCALC_ENC.get(cmd)
     if enc == ENC_HT and (plcp0 & 0x7F) > 31:
-        return None     # not an HT-SIG: 784.2 gives a VHT frame's VHT-SIG-A the aggregate command too
+        # not an HT-SIG: 784.2 gives a VHT frame's VHT-SIG-A the aggregate command too
+        return vht_txtime(plcp0, plcp1, length) if cmd == 6 else None
     # the length from 0x223, in the HT-SIG's bytes 1-2 or the L-SIG's bits 16:5
     if enc == ENC_HT:
         plcp = bytes((plcp0 & 0xFF, length & 0xFF, length >> 8 & 0xFF, plcp1 >> 8 & 0xFF, 0, 0))
@@ -803,6 +818,78 @@ def lencalc(cmd, plcp0, plcp1, length):
         return None
     bits = ht_bits(plcp) if enc == ENC_HT else 4 * OFDM_MBPS[plcp0 & 0xF]
     return -(-(22 + 8 * length) // bits), air[1]
+def ldpc_extra(n_sym, n_dbps, n_cbps, num, den):
+    """Whether LDPC encoding adds a symbol (802.11-2016 19.3.11.7.5, the
+    codeword count and length from the payload and the bits available)."""
+    pld, avbits = n_sym * n_dbps, n_sym * n_cbps
+    if avbits <= 648:
+        ncw, lcw = 1, 1296 if avbits >= pld + 912 else 648
+    elif avbits <= 1296:
+        ncw, lcw = 1, 1944 if avbits >= pld + 1464 else 1296
+    elif avbits <= 1944:
+        ncw, lcw = 1, 1944
+    elif avbits <= 2592:
+        ncw, lcw = 2, 1944 if avbits >= pld + 2916 else 1296
+    else:
+        ncw, lcw = -(-pld * den // (1944 * num)), 1944
+    shrt = max(0, ncw * lcw * num // den - pld)
+    punc = max(0, ncw * lcw - avbits - shrt)
+    parity = ncw * lcw * (den - num) / den
+    return (punc > 0.1 * parity and shrt < 1.2 * punc * num / (den - num)) or punc > 0.3 * parity
+
+
+def vht_txtime(plcp0, plcp1, length):
+    """(data symbols, TX time in us) of a single-user VHT PPDU of length
+    bytes from its VHT-SIG-A as the length calculator takes it: word 0 =
+    VHT-SIG-A1 bits 15:0 (bandwidth 1:0, STBC 3, NSTS - 1 12:10), word 1 bits
+    15:8 = VHT-SIG-A2 bits 7:0 (short GI 0, LDPC 2, MCS 7:4). The preamble
+    is L-STF, L-LTF, L-SIG, VHT-SIG-A, VHT-STF and VHT-SIG-B (36 us) and a
+    VHT-LTF per 4 us; short GI symbols of 3.6 us to the 4 us boundary. Unlike
+    vht_us()'s airtime, the exact symbol count: LDPC without the tail, with
+    its extra symbol."""
+    bw, stbc, nsts = plcp0 & 3, plcp0 >> 3 & 1, (plcp0 >> 10 & 7) + 1
+    a2 = plcp1 >> 8
+    sgi, ldpc, mcs = a2 & 1, a2 >> 2 & 1, a2 >> 4 & 0xF
+    if bw not in VHT_TONES or mcs > 9 or nsts not in HT_LTFS:
+        return None
+    nss = nsts // 2 if stbc else nsts
+    bpsc, num, den = VHT_MCS[mcs]
+    n_cbps = VHT_TONES[bw] * bpsc * nss
+    n_dbps = n_cbps * num // den
+    if ldpc:
+        n_sym = -(-(8 * length + 16) // n_dbps)
+        n_sym += ldpc_extra(n_sym, n_dbps, n_cbps, num, den)
+    else:
+        n_sym = -(-(8 * length + 16 + 6) // n_dbps)
+    pre = 36 + 4 * HT_LTFS[nsts]
+    return n_sym, pre + (4 * -(-(n_sym * 9) // 10) if sgi else 4 * n_sym)
+
+
+def vht_psdu(plcp0, plcp1, length):
+    """(VHT-SIG-B length field, PSDU_LENGTH) the length calculator also gives
+    for a VHT PPDU (command 6): SPR 0x226 = the length in 4-byte words,
+    ceil(length / 4); SPR 0x22B = 802.11ac's PSDU_LENGTH, the bytes the PHY
+    takes for the data symbols, floor((N_SYM x N_DBPS - 16 - 6) / 8) with BCC
+    (one encoder), floor((N_SYM x N_DBPS - 16) / 8) with LDPC (N_SYM without
+    its extra symbol). The MAC delivers them: the MPDUs and delimiters, then
+    EOF padding. On the RT-AC56U's BCM4352 under the open ucode (VHT40 MCS 2
+    short GI BCC, 386 bytes: 20 symbols) 0x226 = 0x0061 and 0x22B = 0x0192
+    (ac56lc); HT commands leave 0x22B at 0."""
+    bw, stbc, nsts = plcp0 & 3, plcp0 >> 3 & 1, (plcp0 >> 10 & 7) + 1
+    a2 = plcp1 >> 8
+    ldpc, mcs = a2 >> 2 & 1, a2 >> 4 & 0xF
+    if bw not in VHT_TONES or mcs > 9 or nsts not in HT_LTFS:
+        return None
+    nss = nsts // 2 if stbc else nsts
+    bpsc, num, den = VHT_MCS[mcs]
+    n_dbps = VHT_TONES[bw] * bpsc * nss * num // den
+    if ldpc:
+        n_sym = -(-(8 * length + 16) // n_dbps)
+        return -(-length // 4), (n_sym * n_dbps - 16) // 8
+    n_sym = -(-(8 * length + 16 + 6) // n_dbps)
+    return -(-length // 4), (n_sym * n_dbps - 16 - 6) // 8
+
+
 AC_TXH_LEN = 128                # b43_txhdr_ac, the offload header included
 AIFS_US = 16 + 2 * 9            # SIFS and AIFSN 2 short slots, with no backoff
 SPR_IFS_BKOFFDELAY = 0x145
@@ -1155,6 +1242,14 @@ class TxEngine40(TxEngine):
                 spr[SPR_TXE40_LENCALC_OUT] = out[1] if out else 0
                 if out:
                     spr[SPR_LENCALC_SYMBOLS] = out[0]
+                    # the L-SIG LENGTH for the TX time: 3 bytes per 4 us after the
+                    # 20 us legacy preamble, less 3 (HT mixed and VHT)
+                    spr[SPR_LENCALC_LSIG] = max(0, -(-(out[1] - 20) // 4) * 3 - 3)
+                psdu = vht_psdu(spr.get(SPR_LENCALC_PLCP0, 0), spr.get(SPR_LENCALC_PLCP1, 0),
+                                spr.get(SPR_LENCALC_LEN, 0)) if value & ~1 == 6 else None
+                if psdu:
+                    spr[SPR_LENCALC_SIGB], spr[SPR_LENCALC_PSDU] = psdu
+                    spr[SPR_LENCALC_SIGB_HI] = VHT_SIGB_RSVD.get(spr.get(SPR_LENCALC_PLCP0, 0) & 3, 0)
             return
         if n == SPR_TXSTAT40_CMD:
             # bit 7: the next package, written from 16-bit slot (bits 2:0)
