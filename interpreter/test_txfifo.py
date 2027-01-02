@@ -106,5 +106,15 @@ class TxFifoTest(unittest.TestCase):
         self.assertIn("never read", underflows(t)[0])
 
 
+class EmptyReadTest(unittest.TestCase):
+    def test_empty_fifo_read_done_at_once(self):
+        """A read of a FIFO with nothing queued (the open ucode writes 0x8581
+        while idle) is done at once: bit 15 of SPR 0x093 reads back clear, as
+        MMIO 0x526 does on the RT-AC66U B1 and the RT-AC56U (0x0581 / 0x0580)."""
+        c = vchip.Chip([], core.for_corerev(42), tx=(20, 10, 30), mhz=8, d11_ac=False)
+        c.txe.service(txe.SPR_TXE40_CMD, 0x8581)
+        self.assertEqual(c.m.spr.get(txe.SPR_TXE40_CMD, 0), 0x0581)
+
+
 if __name__ == "__main__":
     unittest.main()

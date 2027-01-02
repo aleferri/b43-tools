@@ -1280,6 +1280,12 @@ class TxEngine40(TxEngine):
         c = self.chip
         q = self.fifos[fifo] if fifo is not None and fifo < FIFOS else []
         if not q:
+            # Nothing to read: the command is done at once. On the RT-AC66U B1
+            # and the RT-AC56U the open ucode's read of an empty FIFO (0x8581,
+            # written while idle) reads back as 0x0581 / 0x0580 (MMIO 0x526,
+            # ac56eng3 / ac56eng4 / b1eng3), so a ucode polling bit 15 is not
+            # held; before, the go bit stayed set until the next copy.
+            c.m.spr[SPR_TXE40_CMD] = value & ~TXE40_GO
             return
         sending = value & TXE40_SENDING
         if sending:
