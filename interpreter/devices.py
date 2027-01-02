@@ -468,7 +468,14 @@ PHY_BEHAVIOURS = {
     0x0B: lambda: [                                                       # AC
         TablePort(0x00D, 0x00E, 0x00F, 0x010, 0x011),
         BusyBits(0x380, 0x8000, us=200),    # RX AFE calibration: 40 us..1 ms captured
-        BusyBits(0x270, 0x0001, us=200),    # RX IQ estimator: up to ~40 busy polls captured
+        # The RX I/Q estimator: start in 0x270 bit 0, the sample count in
+        # 0x272, taken at 160 Msps (an 80 MHz channel, two samples a MHz).
+        # b43-next's 80 MHz rxiqcal (0x272 = 0x3000) polls it up to ~40
+        # times; 784.2's noise sample (0x272 = 0x0200, MACCMD BG_NOISE)
+        # polls it 75 times over ~5.6 us here and then gives up, and its
+        # sample reaches the host on the chip (the CRS min-power registers
+        # 0x321-0x336 follow it), so it ends within that: 512 samples, 3.2 us.
+        IqEstimate(0x270, 0x0001, samcnt=0x272, msps=160),
         WriteOneClear(0x007),               # TX errors (txe.py), measured on the RT-AC56U
     ],
 }
